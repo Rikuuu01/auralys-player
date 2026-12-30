@@ -1,0 +1,77 @@
+:root {
+  --bg-primary: #0f0e13;
+  --bg-secondary: #17151f;
+  --bg-card: rgba(255, 255, 255, 0.05);
+  --bg-card-hover: rgba(255, 255, 255, 0.1);
+  --accent: #ff6b4a;
+  --accent-hover: #ff856b;
+  --accent-glow: rgba(255, 107, 74, 0.25);
+  --text-main: #f5f2ee;
+  --text-muted: #9e9790;
+  --text-faint: #5a544e;
+  --border-line: rgba(255, 255, 255, 0.08);
+  --player-bg: rgba(18, 16, 24, 0.85);
+  --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+}
+
+body {
+  background-color: var(--bg-primary);
+  color: var(--text-main);
+  font-family: var(--font-family);
+  overflow: hidden;
+  height: 100vh;
+  width: 100vw;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.3);
+}
+
+/* Range input slider styling */
+input[type="range"] {
+  -webkit-appearance: none;
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: 999px;
+  height: 4px;
+  cursor: pointer;
+  outline: none;
+  transition: height 0.15s;
+}
+
+input[type="range"]:hover {
+  height: 6px;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  height: 12px;
+  width: 12px;
+  border-radius: 50%;
+  background: var(--text-main);
+  box-shadow: 0 0 10px rgba(0, 0, 0, 0.5);
+  transition: transform 0.15s, background 0.15s;
+}
+
+input[type="range"]:hover::-webkit-slider-thumb {
+  background: var(--accent);
+  transform: scale(1.2);
+}

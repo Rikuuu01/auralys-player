@@ -1,0 +1,2104 @@
+import React, { useState, useEffect, useRef } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  Play,
+  Pause,
+  SkipBack,
+  SkipForward,
+  Volume2,
+  VolumeX,
+  Volume1,
+  Shuffle,
+  Repeat,
+  Repeat1,
+  Search,
+  Home,
+  ListMusic,
+  Heart,
+  Music2,
+  Loader2,
+  Radio,
+  AlertCircle,
+  X,
+  ChevronDown,
+  Maximize2,
+  RotateCcw,
+  RotateCw,
+  Film,
+  Mic2,
+  AlignLeft,
+  Sparkles,
+  Infinity as InfinityIcon,
+} from "lucide-react";
+import "./App.css";
+
+interface Song {
+  id: string;
+  title: string;
+  artist: string;
+  thumbnail: string;
+}
+
+interface StreamResult {
+  audio_url: string;
+  video_url?: string;
+  has_video: boolean;
+}
+
+export interface SyllableWord {
+  text: string;
+  time: number;
+  endTime?: number;
+}
+
+export interface LyricLine {
+  time: number;
+  endTime?: number;
+  text: string;
+  syllables?: SyllableWord[];
+}
+
+export interface LyricsData {
+  id?: number;
+  track_name?: string;
+  artist_name?: string;
+  plain_lyrics?: string;
+  synced_lyrics?: string;
+  instrumental: boolean;
+  provider?: string;
+}
+
+export function parseLrc(lrc?: string): LyricLine[] {
+  if (!lrc) return [];
+  const rawLines = lrc.split("\n");
+  const tempLines: { time: number; rawText: string }[] = [];
+  const lineTagRegex = /\[(\d{2}):(\d{2})\.(\d{2,3})\]/g;
+
+  for (const line of rawLines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let match;
+    const timestamps: number[] = [];
+    while ((match = lineTagRegex.exec(trimmed)) !== null) {
+      const min = parseInt(match[1], 10);
+      const sec = parseInt(match[2], 10);
+      const ms = match[3].length === 2 ? parseInt(match[3], 10) * 10 : parseInt(match[3], 10);
+      timestamps.push(min * 60 + sec + ms / 1000);
+    }
+    const cleanText = trimmed.replace(/\[\d{2}:\d{2}\.\d{2,3}\]/g, "").trim();
+    if (timestamps.length > 0 && cleanText) {
+      for (const t of timestamps) {
+        tempLines.push({ time: t, rawText: cleanText });
+      }
+    }
+  }
+
+  tempLines.sort((a, b) => a.time - b.time);
+
+  const result: LyricLine[] = [];
+
+  for (let i = 0; i < tempLines.length; i++) {
+    const item = tempLines[i];
+    const nextTime = i + 1 < tempLines.length ? tempLines[i + 1].time : item.time + 5;
+    const lineDuration = Math.max(0.6, Math.min(nextTime - item.time, 9));
+    const lineEndTime = item.time + lineDuration;
+
+    // Check for explicit syllable timestamps like <00:15.20>word or <15.20>word
+    const sylTagRegex = /<(\d{2}:)?(\d{2})\.(\d{2,3})>([^<]+)/g;
+    let sylMatch;
+    const explicitSyllables: SyllableWord[] = [];
+
+    while ((sylMatch = sylTagRegex.exec(item.rawText)) !== null) {
+      const min = sylMatch[1] ? parseInt(sylMatch[1].replace(":", ""), 10) : 0;
+      const sec = parseInt(sylMatch[2], 10);
+      const ms = sylMatch[3].length === 2 ? parseInt(sylMatch[3], 10) * 10 : parseInt(sylMatch[3], 10);
+      const wordTime = min * 60 + sec + ms / 1000;
+      const wordText = sylMatch[4].trim();
+      if (wordText) {
+        explicitSyllables.push({
+          text: wordText,
+          time: wordTime,
+        });
+      }
+    }
+
+    let syllables: SyllableWord[] = [];
+    const plainText = item.rawText.replace(/<[^>]+>/g, "").trim();
+
+    if (explicitSyllables.length > 0) {
+      for (let s = 0; s < explicitSyllables.length; s++) {
+        const nextWordTime =
+          s + 1 < explicitSyllables.length ? explicitSyllables[s + 1].time : lineEndTime;
+        explicitSyllables[s].endTime = nextWordTime;
+      }
+      syllables = explicitSyllables;
+    } else if (plainText) {
+      // Generate intelligent syllable / word timings weighted across singing duration
+      const words = plainText.split(/\s+/).filter((w) => w.length > 0);
+      if (words.length > 0) {
+        const totalWeight = words.reduce((acc, w) => acc + Math.max(w.length, 2), 0);
+        let curTime = item.time;
+        const activeSingDuration = lineDuration * 0.92;
+
+        syllables = words.map((w) => {
+          const weight = Math.max(w.length, 2);
+          const dur = (weight / totalWeight) * activeSingDuration;
+          const start = curTime;
+          const end = start + dur;
+          curTime = end;
+          return {
+            text: w,
+            time: start,
+            endTime: end,
+          };
+        });
+      }
+    }
+
+    result.push({
+      time: item.time,
+      endTime: lineEndTime,
+      text: plainText || item.rawText,
+      syllables,
+    });
+  }
+
+  return result;
+}
+
+type TabType = "home" | "search" | "queue";
+
+export function getHdThumbnail(url?: string): string {
+  if (!url) return "";
+  // Fix any stale 1080p URLs from previous cache
+  let cleanUrl = url;
+  if (cleanUrl.includes("=w1080") || cleanUrl.includes("=s1080")) {
+    cleanUrl = cleanUrl.replace(/=w1080-h1080-l90-rj|=s1080/, "=w544-h544-l90-rj");
+  }
+  // Upgrade Google User Content to high resolution 544x544 (pre-cached globally by Google, 100% reliable)
+  if (cleanUrl.includes("googleusercontent.com")) {
+    const idx = cleanUrl.indexOf("=");
+    return idx !== -1 ? `${cleanUrl.substring(0, idx)}=w544-h544-l90-rj` : `${cleanUrl}=w544-h544-l90-rj`;
+  }
+  // Upgrade YouTube thumbnail to hqdefault (guaranteed on 100% of videos, idempotent)
+  if (cleanUrl.includes("i.ytimg.com")) {
+    return cleanUrl.replace(/\/(default|mqdefault|hqdefault|sddefault|maxresdefault)\.jpg.*/, "/hqdefault.jpg");
+  }
+  return cleanUrl;
+}
+
+// iOS (iPhone/iPad) ignores HTMLMediaElement.volume (hardware buttons control it),
+// so the in-app volume slider is hidden there and mute uses the `muted` flag instead.
+const IS_IOS =
+  typeof navigator !== "undefined" &&
+  (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+
+// Push current playback position to the OS Now Playing / lock screen UI.
+function updateMediaSessionPosition(audio: HTMLAudioElement) {
+  if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+  const ms = navigator.mediaSession;
+  if (typeof ms.setPositionState !== "function") return;
+  const dur = audio.duration;
+  if (!Number.isFinite(dur) || dur <= 0) return;
+  try {
+    ms.setPositionState({
+      duration: dur,
+      playbackRate: audio.playbackRate || 1,
+      position: Math.min(Math.max(audio.currentTime, 0), dur),
+    });
+  } catch {
+    // Some engines reject position updates while idle; harmless to ignore.
+  }
+}
+
+const FALLBACK_ART_SVG =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120' width='100%25' height='100%25'%3E%3Crect width='120' height='120' rx='16' fill='%23191923'/%3E%3Cpath d='M44 38v36a11 11 0 1 1-7-10.2V44l28-6v28a11 11 0 1 1-7-10.2V32z' fill='%23ff6b4a' opacity='0.75'/%3E%3C/svg%3E";
+
+const handleImageError = (e: React.SyntheticEvent<HTMLImageElement, Event>, originalUrl?: string) => {
+  const img = e.currentTarget;
+  const stage = parseInt(img.dataset.fallbackStage || "0", 10);
+  img.dataset.fallbackStage = String(stage + 1);
+
+  if (stage === 0) {
+    if (img.src.includes("=w544") || img.src.includes("=w1080")) {
+      img.src = img.src.replace(/=(w\d+|s\d+).*/, "=w120-h120-l90-rj");
+      return;
+    }
+    if (img.src.includes("/hqdefault.jpg")) {
+      img.src = img.src.replace("/hqdefault.jpg", "/mqdefault.jpg");
+      return;
+    }
+    if (originalUrl && img.src !== originalUrl) {
+      img.src = originalUrl;
+      return;
+    }
+  } else if (stage === 1) {
+    if (img.src.includes("googleusercontent.com")) {
+      const idx = img.src.indexOf("=");
+      if (idx !== -1) {
+        img.src = `${img.src.substring(0, idx)}=s192`;
+        return;
+      }
+    }
+    if (img.src.includes("i.ytimg.com")) {
+      img.src = img.src.replace(/\/.*default\.jpg.*/, "/default.jpg");
+      return;
+    }
+  }
+
+  // Gracefully fallback to modern music note placeholder SVG
+  img.src = FALLBACK_ART_SVG;
+};
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<TabType>("home");
+  const [homeSongs, setHomeSongs] = useState<Song[]>(() => {
+    try {
+      const cached = localStorage.getItem("auralys_home_cache");
+      return cached ? JSON.parse(cached) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [isLoadingHome, setIsLoadingHome] = useState<boolean>(() => {
+    try {
+      const cached = localStorage.getItem("auralys_home_cache");
+      return !cached || JSON.parse(cached).length === 0;
+    } catch {
+      return true;
+    }
+  });
+  const [searchResults, setSearchResults] = useState<Song[]>([]);
+  const [queue, setQueue] = useState<Song[]>([]);
+  const [currentIndex, setCurrentIndex] = useState<number>(-1);
+  const currentSong = currentIndex >= 0 && currentIndex < queue.length ? queue[currentIndex] : null;
+  const [searchQuery, setSearchQuery] = useState("");
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isLoadingStream, setIsLoadingStream] = useState(false);
+  const [isSearching, setIsSearching] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [volume, setVolume] = useState(0.8);
+  const [isMuted, setIsMuted] = useState(false);
+  const [isShuffle, setIsShuffle] = useState(false);
+  const [repeatMode, setRepeatMode] = useState<"off" | "all" | "one">("off");
+  const [isAutoplayEnabled, setIsAutoplayEnabled] = useState(true);
+  const [seedSong, setSeedSong] = useState<Song | null>(null);
+  const [isLoadingAutoplay, setIsLoadingAutoplay] = useState(false);
+  const [favorites, setFavorites] = useState<Set<string>>(new Set());
+  const [isExpandedPlayerOpen, setIsExpandedPlayerOpen] = useState(false);
+  const [expandedTab, setExpandedTab] = useState<"stage" | "lyrics" | "queue">("stage");
+  const [lyricsActivationKey, setLyricsActivationKey] = useState(0);
+  const [isLyricsActivating, setIsLyricsActivating] = useState(false);
+  const [playerMode, setPlayerMode] = useState<"song" | "video">("song");
+  const [currentStream, setCurrentStream] = useState<StreamResult | null>(null);
+
+  const [lyricsData, setLyricsData] = useState<LyricsData | null>(null);
+  const [parsedLyrics, setParsedLyrics] = useState<LyricLine[]>([]);
+  const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
+  const [activeLyricIndex, setActiveLyricIndex] = useState<number>(-1);
+  const [isUserScrollingLyrics, setIsUserScrollingLyrics] = useState(false);
+  const [lyricsProvider, setLyricsProvider] = useState<"auto" | "lrclib" | "betterlyrics" | "lrc.red">("auto");
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const miniVideoRef = useRef<HTMLVideoElement | null>(null);
+  const parsedLyricsRef = useRef<LyricLine[]>([]);
+  const lyricsContainerRef = useRef<HTMLDivElement | null>(null);
+  const userScrollTimeoutRef = useRef<any>(null);
+  const handleNextRef = useRef<() => void>(() => {});
+  const handlePreviousRef = useRef<() => void>(() => {});
+  const autoplayReqIdRef = useRef<number>(0);
+
+  useEffect(() => {
+    parsedLyricsRef.current = parsedLyrics;
+  }, [parsedLyrics]);
+
+  // Close expanded player with Escape key
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && isExpandedPlayerOpen) {
+        setIsExpandedPlayerOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isExpandedPlayerOpen]);
+
+  // Sync video playback when switching modes, song changes, or overlay toggles
+  useEffect(() => {
+    if (playerMode === "video" && currentStream?.video_url) {
+      if (videoRef.current) {
+        if (!videoRef.current.src || videoRef.current.src !== currentStream.video_url) {
+          videoRef.current.src = currentStream.video_url;
+        }
+        videoRef.current.currentTime = audioRef.current?.currentTime || 0;
+        if (isPlaying) {
+          videoRef.current.play().catch(() => {});
+        }
+      }
+      if (miniVideoRef.current) {
+        if (!miniVideoRef.current.src || miniVideoRef.current.src !== currentStream.video_url) {
+          miniVideoRef.current.src = currentStream.video_url;
+        }
+        miniVideoRef.current.currentTime = audioRef.current?.currentTime || 0;
+        if (isPlaying) {
+          miniVideoRef.current.play().catch(() => {});
+        }
+      }
+    }
+  }, [playerMode, currentStream, isPlaying, isExpandedPlayerOpen]);
+
+  // Auto-dismiss error banner
+  useEffect(() => {
+    if (errorMessage) {
+      const timer = setTimeout(() => {
+        setErrorMessage(null);
+      }, 5000);
+      return () => clearTimeout(timer);
+    }
+  }, [errorMessage]);
+
+  // Initialize Audio element
+  useEffect(() => {
+    const audio = new Audio();
+    audioRef.current = audio;
+
+    audio.volume = volume;
+
+    audio.ontimeupdate = () => {
+      const cur = audio.currentTime;
+      setCurrentTime(cur);
+      updateMediaSessionPosition(audio);
+
+      // Realtime lyric line sync
+      const lines = parsedLyricsRef.current;
+      if (lines.length > 0) {
+        let activeIdx = -1;
+        for (let i = 0; i < lines.length; i++) {
+          if (lines[i].time <= cur + 0.25) {
+            activeIdx = i;
+          } else {
+            break;
+          }
+        }
+        setActiveLyricIndex(activeIdx);
+      }
+
+      if (videoRef.current && !videoRef.current.paused) {
+        if (Math.abs(videoRef.current.currentTime - cur) > 0.4) {
+          videoRef.current.currentTime = cur;
+        }
+      }
+      if (miniVideoRef.current && !miniVideoRef.current.paused) {
+        if (Math.abs(miniVideoRef.current.currentTime - cur) > 0.4) {
+          miniVideoRef.current.currentTime = cur;
+        }
+      }
+    };
+
+    audio.onloadedmetadata = () => {
+      setDuration(audio.duration);
+      updateMediaSessionPosition(audio);
+    };
+
+    // Keep React state in sync when playback is toggled from the lock screen / headset controls
+    audio.onplay = () => setIsPlaying(true);
+    audio.onpause = () => setIsPlaying(false);
+
+    audio.onended = () => {
+      handleNextRef.current();
+    };
+
+    // Lock screen / Now Playing remote controls (iOS, Android, desktop browsers)
+    if ("mediaSession" in navigator) {
+      const ms = navigator.mediaSession;
+      const registerHandler = (
+        action: MediaSessionAction,
+        handler: (details: MediaSessionActionDetails) => void
+      ) => {
+        try {
+          ms.setActionHandler(action, handler);
+        } catch {
+          // Action not supported by this engine (e.g. older iOS)
+        }
+      };
+      registerHandler("play", () => {
+        audioRef.current?.play().catch(() => {});
+      });
+      registerHandler("pause", () => {
+        audioRef.current?.pause();
+      });
+      registerHandler("previoustrack", () => {
+        handlePreviousRef.current();
+      });
+      registerHandler("nexttrack", () => {
+        handleNextRef.current();
+      });
+      registerHandler("seekto", (details) => {
+        const target = details.seekTime;
+        if (typeof target === "number" && audioRef.current) {
+          audioRef.current.currentTime = target;
+          updateMediaSessionPosition(audioRef.current);
+        }
+      });
+    }
+
+    audio.onerror = () => {
+      // Abaikan jika src kosong, mengarah ke halaman lokal, atau dibatalkan oleh user
+      if (!audio.src || audio.src === "" || audio.src === window.location.href) {
+        return;
+      }
+      if (audio.error && audio.error.code === MediaError.MEDIA_ERR_ABORTED) {
+        return;
+      }
+      console.error("Audio playback error:", audio.error);
+      setIsPlaying(false);
+      setIsLoadingStream(false);
+      setErrorMessage("Koneksi audio terputus atau gagal dimuat.");
+    };
+
+    // Load initial home songs
+    loadHomeSongs();
+
+    return () => {
+      audio.onerror = null;
+      audio.onended = null;
+      audio.ontimeupdate = null;
+      audio.onloadedmetadata = null;
+      audio.onplay = null;
+      audio.onpause = null;
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
+    };
+  }, []);
+
+  // Publish current track metadata to the OS media controls (lock screen / notification shade)
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    try {
+      if (!currentSong) {
+        navigator.mediaSession.metadata = null;
+        return;
+      }
+      const artwork = getHdThumbnail(currentSong.thumbnail);
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: currentSong.title,
+        artist: currentSong.artist,
+        album: "Auralys",
+        artwork: artwork ? [{ src: artwork, sizes: "544x544" }] : [],
+      });
+    } catch {
+      // MediaMetadata is not available in this engine
+    }
+  }, [currentSong]);
+
+  // Keep the OS playback state (play/pause icon on lock screen) in sync
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    try {
+      navigator.mediaSession.playbackState = currentSong
+        ? isPlaying
+          ? "playing"
+          : "paused"
+        : "none";
+    } catch {
+      // ignore
+    }
+  }, [isPlaying, currentSong]);
+
+  // Smooth 60/144 FPS Auralys-style pixel-sweep lyrics sync (updates DOM CSS vars directly without React re-render churn)
+  useEffect(() => {
+    let animId: number;
+    let lastReactTick = 0;
+
+    const updateSmoothTime = (timestamp: number) => {
+      if (audioRef.current && !audioRef.current.paused) {
+        const cur = audioRef.current.currentTime;
+
+        if (timestamp - lastReactTick >= 100) {
+          lastReactTick = timestamp;
+          setCurrentTime(cur);
+        }
+
+        const lines = parsedLyricsRef.current;
+        if (lines.length > 0) {
+          let activeIdx = -1;
+          for (let i = 0; i < lines.length; i++) {
+            if (lines[i].time <= cur + 0.15) {
+              activeIdx = i;
+            } else {
+              break;
+            }
+          }
+          setActiveLyricIndex((prev) => (prev !== activeIdx ? activeIdx : prev));
+
+          if (activeIdx >= 0) {
+            const activeEl = document.getElementById(`lyric-line-${activeIdx}`);
+            if (activeEl) {
+              const words = activeEl.querySelectorAll<HTMLElement>(".auralys-word");
+              for (let w = 0; w < words.length; w++) {
+                const el = words[w];
+                const start = parseFloat(el.dataset.start || "0");
+                const end = parseFloat(el.dataset.end || "0");
+                const dur = Math.max(0.05, end - start);
+                const p = Math.max(0, Math.min(1, (cur - start) / dur));
+                const s1 = p * 108 - 8;
+                const s2 = s1 + 8;
+                el.style.setProperty("--wp1", `${s1.toFixed(1)}%`);
+                el.style.setProperty("--wp2", `${s2.toFixed(1)}%`);
+              }
+            }
+          }
+        }
+      }
+      animId = requestAnimationFrame(updateSmoothTime);
+    };
+
+    if (isExpandedPlayerOpen && expandedTab === "lyrics" && isPlaying) {
+      animId = requestAnimationFrame(updateSmoothTime);
+    }
+    return () => {
+      if (animId) cancelAnimationFrame(animId);
+    };
+  }, [isExpandedPlayerOpen, expandedTab, isPlaying]);
+
+  // Load realtime lyrics whenever currentSong changes
+  useEffect(() => {
+    if (!currentSong) {
+      setLyricsData(null);
+      setParsedLyrics([]);
+      setActiveLyricIndex(-1);
+      return;
+    }
+
+    let isMounted = true;
+    setIsLoadingLyrics(true);
+    setLyricsData(null);
+    setParsedLyrics([]);
+    setActiveLyricIndex(-1);
+
+    invoke<LyricsData>("get_lyrics", {
+      title: currentSong.title,
+      artist: currentSong.artist,
+      duration: duration > 0 ? duration : undefined,
+      preferredProvider: lyricsProvider === "auto" ? undefined : lyricsProvider,
+    })
+      .then((data) => {
+        if (!isMounted) return;
+        setLyricsData(data);
+        if (data.synced_lyrics) {
+          const parsed = parseLrc(data.synced_lyrics);
+          setParsedLyrics(parsed);
+        } else {
+          setParsedLyrics([]);
+        }
+      })
+      .catch((err) => {
+        console.warn("Lyrics fetch error:", err);
+      })
+      .finally(() => {
+        if (isMounted) setIsLoadingLyrics(false);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [currentSong?.id, lyricsProvider]);
+
+  // Smooth auto-scroll lyrics to keep active line centered without scrolling ancestor viewport
+  useEffect(() => {
+    if (
+      isExpandedPlayerOpen &&
+      expandedTab === "lyrics" &&
+      activeLyricIndex >= 0 &&
+      !isUserScrollingLyrics &&
+      lyricsContainerRef.current
+    ) {
+      const container = lyricsContainerRef.current;
+      const el = document.getElementById(`lyric-line-${activeLyricIndex}`);
+      if (el) {
+        const containerHeight = container.clientHeight;
+        const elTop = el.offsetTop;
+        const elHeight = el.clientHeight;
+        const targetScrollTop = elTop - (containerHeight / 2) + (elHeight / 2);
+        container.scrollTo({
+          top: Math.max(0, targetScrollTop),
+          behavior: "smooth",
+        });
+      }
+    }
+  }, [activeLyricIndex, isExpandedPlayerOpen, expandedTab, isUserScrollingLyrics]);
+
+  const handleLyricsScroll = () => {
+    setIsUserScrollingLyrics(true);
+    if (userScrollTimeoutRef.current) {
+      clearTimeout(userScrollTimeoutRef.current);
+    }
+    userScrollTimeoutRef.current = setTimeout(() => {
+      setIsUserScrollingLyrics(false);
+    }, 4000);
+  };
+
+  const scrollToActiveLyric = () => {
+    setIsUserScrollingLyrics(false);
+    if (activeLyricIndex >= 0 && lyricsContainerRef.current) {
+      const container = lyricsContainerRef.current;
+      const el = document.getElementById(`lyric-line-${activeLyricIndex}`);
+      if (el) {
+        const containerHeight = container.clientHeight;
+        const elTop = el.offsetTop;
+        const elHeight = el.clientHeight;
+        const targetScrollTop = elTop - (containerHeight / 2) + (elHeight / 2);
+        container.scrollTo({
+          top: Math.max(0, targetScrollTop),
+          behavior: "smooth",
+        });
+      }
+    }
+  };
+
+  const handleLyricClick = (lineTime: number) => {
+    if (audioRef.current) {
+      audioRef.current.currentTime = lineTime;
+      setCurrentTime(lineTime);
+    }
+    if (videoRef.current) {
+      videoRef.current.currentTime = lineTime;
+    }
+    if (miniVideoRef.current) {
+      miniVideoRef.current.currentTime = lineTime;
+    }
+    setIsUserScrollingLyrics(false);
+  };
+
+  const handleSelectTab = (tab: "stage" | "lyrics" | "queue") => {
+    if (tab === "lyrics" && expandedTab !== "lyrics") {
+      setLyricsActivationKey((prev) => prev + 1);
+      setIsLyricsActivating(true);
+    }
+    setExpandedTab(tab);
+  };
+
+  const openLyrics = () => {
+    if (isExpandedPlayerOpen && expandedTab === "lyrics") {
+      setIsExpandedPlayerOpen(false);
+    } else {
+      setLyricsActivationKey((prev) => prev + 1);
+      setIsLyricsActivating(true);
+      setExpandedTab("lyrics");
+      setIsExpandedPlayerOpen(true);
+    }
+  };
+
+  useEffect(() => {
+    if (!isLyricsActivating) return;
+    const timer = setTimeout(() => setIsLyricsActivating(false), 1150);
+    return () => clearTimeout(timer);
+  }, [isLyricsActivating, lyricsActivationKey]);
+
+  const loadHomeSongs = async () => {
+    try {
+      if (homeSongs.length === 0) {
+        setIsLoadingHome(true);
+      }
+      const rawSongs: Song[] = await invoke("get_home_songs");
+      if (rawSongs && rawSongs.length > 0) {
+        const songs = rawSongs.map((s) => ({ ...s, thumbnail: getHdThumbnail(s.thumbnail) }));
+        setHomeSongs(songs);
+        try {
+          localStorage.setItem("auralys_home_cache", JSON.stringify(songs));
+        } catch {
+          // ignore localStorage quota
+        }
+        if (queue.length === 0) {
+          setQueue(songs);
+        }
+      }
+    } catch (err) {
+      console.error("Error loading home songs:", err);
+      if (homeSongs.length === 0) {
+        setErrorMessage(String(err));
+      }
+    } finally {
+      setIsLoadingHome(false);
+    }
+  };
+
+  const handleSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!searchQuery.trim()) return;
+
+    setIsSearching(true);
+    setActiveTab("search");
+    try {
+      const results: Song[] = await invoke("search_music", { query: searchQuery });
+      const hdResults = results.map((s) => ({ ...s, thumbnail: getHdThumbnail(s.thumbnail) }));
+      setSearchResults(hdResults);
+    } catch (err) {
+      console.error("Search error:", err);
+      setErrorMessage(String(err));
+    } finally {
+      setIsSearching(false);
+    }
+  };
+
+  const fetchGenreAutoplay = async (
+    baseSong: Song,
+    mode: "replace_upcoming" | "append"
+  ): Promise<Song[]> => {
+    const reqId = ++autoplayReqIdRef.current;
+    setIsLoadingAutoplay(true);
+    try {
+      const rawRadio: Song[] = await invoke("get_autoplay_queue", { videoId: baseSong.id });
+      if (reqId !== autoplayReqIdRef.current) return [];
+      const hdRadio = rawRadio.map((s) => ({ ...s, thumbnail: getHdThumbnail(s.thumbnail) }));
+      if (hdRadio.length === 0) return [];
+
+      if (mode === "replace_upcoming") {
+        const nextQueue = [baseSong, ...hdRadio];
+        setQueue(nextQueue);
+        setCurrentIndex(0);
+        return hdRadio;
+      } else {
+        let added: Song[] = [];
+        setQueue((prev) => {
+          const existingIds = new Set(prev.map((s) => s.id));
+          added = hdRadio.filter((s) => !existingIds.has(s.id));
+          return added.length > 0 ? [...prev, ...added] : prev;
+        });
+        return added;
+      }
+    } catch (err) {
+      console.error("Autoplay genre fetch error:", err);
+      return [];
+    } finally {
+      if (reqId === autoplayReqIdRef.current) {
+        setIsLoadingAutoplay(false);
+      }
+    }
+  };
+
+  const playSong = async (
+    song: Song,
+    newQueue?: Song[],
+    index?: number,
+    initialMode?: "song" | "video"
+  ) => {
+    if (!audioRef.current) return;
+    if (!song.id) {
+      setErrorMessage("ID lagu tidak valid.");
+      return;
+    }
+
+    if (initialMode) {
+      setPlayerMode(initialMode);
+      if (initialMode === "video") {
+        setIsExpandedPlayerOpen(true);
+      }
+    }
+
+    if (newQueue) {
+      // Lagu awal baru dipilih dari Home/Search: jadikan seed genre autoplay
+      setSeedSong(song);
+      if (isAutoplayEnabled) {
+        setQueue([song]);
+        setCurrentIndex(0);
+        fetchGenreAutoplay(song, "replace_upcoming");
+      } else {
+        setQueue(newQueue);
+        setCurrentIndex(index !== undefined ? index : 0);
+      }
+    } else {
+      const existsIndex = queue.findIndex((s) => s.id === song.id);
+      if (existsIndex !== -1) {
+        setCurrentIndex(existsIndex);
+        if (!seedSong) {
+          setSeedSong(song);
+        }
+        // Jika mendekati akhir antrean dan Autoplay aktif, isi ulang berdasarkan lagu awal
+        if (isAutoplayEnabled && existsIndex >= queue.length - 3 && !isLoadingAutoplay) {
+          fetchGenreAutoplay(seedSong || song, "append");
+        }
+      } else {
+        setSeedSong(song);
+        if (isAutoplayEnabled) {
+          setQueue([song]);
+          setCurrentIndex(0);
+          fetchGenreAutoplay(song, "replace_upcoming");
+        } else {
+          const updated = [...queue, song];
+          setQueue(updated);
+          setCurrentIndex(updated.length - 1);
+        }
+      }
+    }
+
+    setIsLoadingStream(true);
+    setIsPlaying(false);
+    setErrorMessage(null);
+
+    try {
+      const stream: StreamResult = await invoke("get_stream_url", { videoId: song.id });
+      setCurrentStream(stream);
+      audioRef.current.src = stream.audio_url;
+      await audioRef.current.play();
+      setIsPlaying(true);
+
+      const targetMode = initialMode || playerMode;
+      if (stream.video_url && targetMode === "video") {
+        if (videoRef.current) {
+          videoRef.current.src = stream.video_url;
+          videoRef.current.currentTime = 0;
+          videoRef.current.play().catch(() => {});
+        }
+        if (miniVideoRef.current) {
+          miniVideoRef.current.src = stream.video_url;
+          miniVideoRef.current.currentTime = 0;
+          miniVideoRef.current.play().catch(() => {});
+        }
+      }
+    } catch (err: any) {
+      if (err?.name === "AbortError") {
+        return;
+      }
+      console.error("Error getting stream URL:", err);
+      setErrorMessage(`Gagal memutar lagu: ${err?.message || err}`);
+      setIsPlaying(false);
+    } finally {
+      setIsLoadingStream(false);
+    }
+  };
+
+  const togglePlay = () => {
+    if (!audioRef.current) return;
+    if (isPlaying) {
+      audioRef.current.pause();
+      videoRef.current?.pause();
+      miniVideoRef.current?.pause();
+      setIsPlaying(false);
+    } else {
+      if (audioRef.current.src) {
+        audioRef.current.play();
+        if (playerMode === "video") {
+          videoRef.current?.play().catch(() => {});
+          miniVideoRef.current?.play().catch(() => {});
+        }
+        setIsPlaying(true);
+      } else if (currentSong) {
+        playSong(currentSong);
+      }
+    }
+  };
+
+  const switchPlayerMode = (mode: "song" | "video") => {
+    setPlayerMode(mode);
+    if (mode === "video") {
+      setIsExpandedPlayerOpen(true);
+      setTimeout(() => {
+        if (currentStream?.video_url) {
+          if (videoRef.current) {
+            if (!videoRef.current.src || videoRef.current.src !== currentStream.video_url) {
+              videoRef.current.src = currentStream.video_url;
+            }
+            videoRef.current.currentTime = audioRef.current?.currentTime || 0;
+            if (isPlaying) {
+              videoRef.current.play().catch(() => {});
+            }
+          }
+          if (miniVideoRef.current) {
+            if (!miniVideoRef.current.src || miniVideoRef.current.src !== currentStream.video_url) {
+              miniVideoRef.current.src = currentStream.video_url;
+            }
+            miniVideoRef.current.currentTime = audioRef.current?.currentTime || 0;
+            if (isPlaying) {
+              miniVideoRef.current.play().catch(() => {});
+            }
+          }
+        }
+      }, 50);
+    } else {
+      videoRef.current?.pause();
+      miniVideoRef.current?.pause();
+    }
+  };
+
+  const handleNext = async () => {
+    if (queue.length === 0) return;
+
+    if (repeatMode === "one" && audioRef.current) {
+      audioRef.current.currentTime = 0;
+      audioRef.current.play();
+      return;
+    }
+
+    let nextIdx = currentIndex + 1;
+    if (isShuffle) {
+      nextIdx = Math.floor(Math.random() * queue.length);
+    } else if (nextIdx >= queue.length) {
+      if (isAutoplayEnabled) {
+        const base = seedSong || currentSong;
+        if (base) {
+          const added = await fetchGenreAutoplay(base, "append");
+          if (added.length > 0) {
+            playSong(added[0]);
+            return;
+          }
+        }
+      }
+      if (repeatMode === "all") {
+        nextIdx = 0;
+      } else {
+        setIsPlaying(false);
+        return;
+      }
+    }
+
+    setCurrentIndex(nextIdx);
+    playSong(queue[nextIdx]);
+  };
+
+  handleNextRef.current = handleNext;
+
+  const handlePrevious = () => {
+    if (!audioRef.current || queue.length === 0) return;
+
+    if (audioRef.current.currentTime > 3) {
+      audioRef.current.currentTime = 0;
+      return;
+    }
+
+    let prevIdx = currentIndex - 1;
+    if (prevIdx < 0) {
+      prevIdx = queue.length - 1;
+    }
+
+    setCurrentIndex(prevIdx);
+    playSong(queue[prevIdx]);
+  };
+
+  handlePreviousRef.current = handlePrevious;
+
+  const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const time = parseFloat(e.target.value);
+    setCurrentTime(time);
+    if (audioRef.current) {
+      audioRef.current.currentTime = time;
+    }
+    if (videoRef.current) {
+      videoRef.current.currentTime = time;
+    }
+    if (miniVideoRef.current) {
+      miniVideoRef.current.currentTime = time;
+    }
+  };
+
+  const handleVolume = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const val = parseFloat(e.target.value);
+    setVolume(val);
+    setIsMuted(val === 0);
+    if (audioRef.current) {
+      audioRef.current.muted = val === 0;
+      // HTMLMediaElement.volume is read-only on iOS; hardware buttons control it there.
+      if (!IS_IOS) {
+        audioRef.current.volume = val;
+      }
+    }
+  };
+
+  const toggleMute = () => {
+    if (!audioRef.current) return;
+    if (isMuted) {
+      audioRef.current.muted = false;
+      if (!IS_IOS) {
+        audioRef.current.volume = volume > 0 ? volume : 0.5;
+      }
+      setIsMuted(false);
+    } else {
+      audioRef.current.muted = true;
+      setIsMuted(true);
+    }
+  };
+
+  const toggleFavorite = (id: string) => {
+    const updated = new Set(favorites);
+    if (updated.has(id)) {
+      updated.delete(id);
+    } else {
+      updated.add(id);
+    }
+    setFavorites(updated);
+  };
+
+  const toggleRepeat = () => {
+    if (repeatMode === "off") setRepeatMode("all");
+    else if (repeatMode === "all") setRepeatMode("one");
+    else setRepeatMode("off");
+  };
+
+  const formatTime = (secs: number) => {
+    if (isNaN(secs)) return "0:00";
+    const m = Math.floor(secs / 60);
+    const s = Math.floor(secs % 60);
+    return `${m}:${s < 10 ? "0" : ""}${s}`;
+  };
+
+  return (
+    <div className="app-container">
+      {/* Toast Notification Banner */}
+      {errorMessage && (
+        <div className="toast-banner">
+          <AlertCircle size={18} color="#ff4d4f" />
+          <span>{errorMessage}</span>
+          <button className="toast-close" onClick={() => setErrorMessage(null)}>
+            <X size={16} />
+          </button>
+        </div>
+      )}
+
+      {/* Sidebar */}
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-icon">
+            <Music2 size={20} />
+          </div>
+          <span className="brand-name">Kuri Music</span>
+        </div>
+
+        <nav className="nav-list">
+          <div
+            className={`nav-item ${activeTab === "home" ? "active" : ""}`}
+            onClick={() => setActiveTab("home")}
+          >
+            <Home size={18} />
+            <span>Beranda</span>
+          </div>
+
+          <div
+            className={`nav-item ${activeTab === "search" ? "active" : ""}`}
+            onClick={() => setActiveTab("search")}
+          >
+            <Search size={18} />
+            <span>Pencarian</span>
+          </div>
+
+          <div
+            className={`nav-item ${activeTab === "queue" ? "active" : ""}`}
+            onClick={() => setActiveTab("queue")}
+          >
+            <ListMusic size={18} />
+            <span>Antrean ({queue.length})</span>
+          </div>
+        </nav>
+      </aside>
+
+      {/* Main Content Area */}
+      <main className="main-content">
+        <header className="header">
+          <form className="search-box" onSubmit={handleSearch}>
+            <Search size={16} color="var(--text-muted)" />
+            <input
+              type="text"
+              className="search-input"
+              placeholder="Cari lagu, artis, atau album..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+            {isSearching && <Loader2 size={16} className="spinner" color="var(--accent)" />}
+          </form>
+
+          <div className="header-status">
+            <span className="status-dot"></span>
+            <span>InnerTube Connected</span>
+          </div>
+        </header>
+
+        {/* Home View */}
+        {activeTab === "home" && (
+          <div className="view-container">
+            <div>
+              <h1 className="view-title">Rekomendasi Terpopuler</h1>
+              <p className="view-subtitle">Lagu-lagu pilihan dari YouTube Music untuk Anda</p>
+            </div>
+
+            {isLoadingHome && homeSongs.length === 0 ? (
+              <div className="song-grid">
+                {Array.from({ length: 10 }).map((_, i) => (
+                  <div key={i} className="song-card skeleton-card">
+                    <div className="card-thumb-wrapper skeleton-thumb" />
+                    <div className="card-info">
+                      <div className="skeleton-line title" />
+                      <div className="skeleton-line artist" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="song-grid">
+                {homeSongs.map((song, idx) => (
+                  <div
+                    key={`${song.id}-${idx}`}
+                    className="song-card"
+                    onClick={() => playSong(song, homeSongs, idx)}
+                  >
+                    <div className="card-thumb-wrapper">
+                      <img
+                        src={getHdThumbnail(song.thumbnail)}
+                        alt={song.title}
+                        className="card-thumb"
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        onError={(e) => handleImageError(e, song.thumbnail)}
+                      />
+                      <div className="card-play-overlay">
+                        <div className="play-circle-btn">
+                          <Play size={18} fill="#fff" />
+                        </div>
+                      </div>
+                    </div>
+                    <div className="card-info">
+                      <span className="card-title" title={song.title}>{song.title}</span>
+                      <span className="card-artist" title={song.artist}>{song.artist}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Search Results View */}
+        {activeTab === "search" && (
+          <div className="view-container">
+            <div>
+              <h1 className="view-title">
+                {searchResults.length > 0 ? `Hasil Pencarian: "${searchQuery}"` : "Cari Musik"}
+              </h1>
+              <p className="view-subtitle">
+                {searchResults.length > 0
+                  ? `Ditemukan ${searchResults.length} lagu`
+                  : "Ketik judul lagu atau nama artis di kotak pencarian di atas"}
+              </p>
+            </div>
+
+            <div className="song-list">
+              {searchResults.map((song, idx) => (
+                <div
+                  key={`${song.id}-${idx}`}
+                  className={`song-row ${currentSong?.id === song.id ? "active" : ""}`}
+                  onClick={() => playSong(song, searchResults, idx)}
+                >
+                  <img
+                    src={getHdThumbnail(song.thumbnail)}
+                    alt={song.title}
+                    className="row-thumb"
+                    referrerPolicy="no-referrer"
+                    onError={(e) => handleImageError(e, song.thumbnail)}
+                  />
+                  <div className="row-info">
+                    <span className="row-title">{song.title}</span>
+                    <span className="row-artist">{song.artist}</span>
+                  </div>
+                  <button
+                    className="control-btn"
+                    title="Tonton Video Musik HD"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      playSong(song, searchResults, idx, "video");
+                    }}
+                  >
+                    <Film size={18} />
+                  </button>
+                  <button
+                    className="control-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleFavorite(song.id);
+                    }}
+                  >
+                    <Heart
+                      size={18}
+                      color={favorites.has(song.id) ? "var(--accent)" : "var(--text-muted)"}
+                      fill={favorites.has(song.id) ? "var(--accent)" : "none"}
+                    />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Queue View */}
+        {activeTab === "queue" && (
+          <div className="view-container">
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, flexWrap: "wrap" }}>
+              <div>
+                <h1 className="view-title">Daftar Antrean Pemutaran</h1>
+                <p className="view-subtitle">
+                  Total {queue.length} lagu dalam daftar antrean
+                  {isAutoplayEnabled && seedSong
+                    ? ` • Autoplay Genre: ${seedSong.title} (${seedSong.artist})`
+                    : ""}
+                </p>
+              </div>
+              <button
+                className={`provider-chip ${isAutoplayEnabled ? "active" : ""}`}
+                onClick={() => setIsAutoplayEnabled((prev) => !prev)}
+                title="Putar otomatis lagu dengan genre & mood yang sama dengan lagu awal"
+                style={{ display: "flex", alignItems: "center", gap: 6 }}
+              >
+                <InfinityIcon size={15} />
+                <span>{isAutoplayEnabled ? "Autoplay Genre: Aktif" : "Autoplay Genre: Nonaktif"}</span>
+              </button>
+            </div>
+
+            <div className="song-list">
+              {queue.map((song, idx) => (
+                <div
+                  key={`${song.id}-${idx}`}
+                  className={`song-row ${idx === currentIndex ? "active" : ""}`}
+                  onClick={() => {
+                    setCurrentIndex(idx);
+                    playSong(song);
+                  }}
+                >
+                  <span style={{ fontSize: 13, color: "var(--text-faint)", width: 24 }}>
+                    {idx + 1}
+                  </span>
+                  <img
+                    src={getHdThumbnail(song.thumbnail)}
+                    alt={song.title}
+                    className="row-thumb"
+                    referrerPolicy="no-referrer"
+                    onError={(e) => handleImageError(e, song.thumbnail)}
+                  />
+                  <div className="row-info">
+                    <span className="row-title">{song.title}</span>
+                    <span className="row-artist">{song.artist}</span>
+                  </div>
+                  {idx === currentIndex && (
+                    <Radio size={16} color="var(--accent)" className="spinner" />
+                  )}
+                  <button
+                    className="control-btn"
+                    title="Tonton Video Musik HD"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setCurrentIndex(idx);
+                      playSong(song, undefined, undefined, "video");
+                    }}
+                  >
+                    <Film size={18} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Bottom Media Player Bar */}
+      <footer className="player-bar">
+        {/* Left Track Info */}
+        <div className="player-left">
+          {currentSong ? (
+            <>
+              <div
+                className="current-thumb-wrapper"
+                onClick={() => setIsExpandedPlayerOpen(true)}
+                title="Klik untuk membuka layar penuh pemutar"
+              >
+                <img
+                  src={getHdThumbnail(currentSong.thumbnail)}
+                  alt={currentSong.title}
+                  className="current-thumb"
+                  referrerPolicy="no-referrer"
+                  onError={(e) => handleImageError(e, currentSong.thumbnail)}
+                />
+                <div className="thumb-hover-overlay">
+                  <Maximize2 size={16} />
+                </div>
+              </div>
+              <div
+                className="current-info clickable"
+                onClick={() => setIsExpandedPlayerOpen(true)}
+                title="Klik untuk membuka layar penuh pemutar"
+              >
+                <span className="current-title" title={currentSong.title}>
+                  {currentSong.title}
+                </span>
+                <span className="current-artist" title={currentSong.artist}>
+                  {currentSong.artist}
+                </span>
+              </div>
+
+              {/* Mode switch pill in bottom bar */}
+              <div className="mini-mode-pill">
+                <button
+                  className={`mini-pill-btn ${playerMode === "song" ? "active" : ""}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    switchPlayerMode("song");
+                  }}
+                  title="Mode Lagu (Audio)"
+                >
+                  <Music2 size={12} style={{ marginRight: 3, verticalAlign: -1 }} />
+                  Lagu
+                </button>
+                <button
+                  className={`mini-pill-btn ${playerMode === "video" ? "active" : ""}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    switchPlayerMode("video");
+                  }}
+                  title="Mode Video (Tonton MV HD)"
+                >
+                  <Film size={12} style={{ marginRight: 3, verticalAlign: -1 }} />
+                  Video
+                </button>
+              </div>
+              <button
+                className="control-btn"
+                onClick={() => toggleFavorite(currentSong.id)}
+              >
+                <Heart
+                  size={18}
+                  color={favorites.has(currentSong.id) ? "var(--accent)" : "var(--text-muted)"}
+                  fill={favorites.has(currentSong.id) ? "var(--accent)" : "none"}
+                />
+              </button>
+            </>
+          ) : (
+            <span style={{ fontSize: 13, color: "var(--text-faint)" }}>
+              Tidak ada lagu yang sedang diputar
+            </span>
+          )}
+        </div>
+
+        {/* Center Controls & Seekbar */}
+        <div className="player-center">
+          <div className="player-controls">
+            <button
+              className={`control-btn ${isShuffle ? "active" : ""}`}
+              onClick={() => setIsShuffle(!isShuffle)}
+              title="Acak"
+            >
+              <Shuffle size={16} />
+            </button>
+
+            <button className="control-btn" onClick={handlePrevious} title="Sebelumnya">
+              <SkipBack size={18} />
+            </button>
+
+            <button className="play-main-btn" onClick={togglePlay} title="Putar / Jeda">
+              {isLoadingStream ? (
+                <Loader2 size={20} className="spinner" />
+              ) : isPlaying ? (
+                <Pause size={20} fill="currentColor" />
+              ) : (
+                <Play size={20} fill="currentColor" style={{ marginLeft: 2 }} />
+              )}
+            </button>
+
+            <button className="control-btn" onClick={handleNext} title="Berikutnya">
+              <SkipForward size={18} />
+            </button>
+
+            <button
+              className={`control-btn ${repeatMode !== "off" ? "active" : ""}`}
+              onClick={toggleRepeat}
+              title={`Ulangi: ${repeatMode}`}
+            >
+              {repeatMode === "one" ? <Repeat1 size={16} /> : <Repeat size={16} />}
+            </button>
+
+            <button
+              className={`control-btn ${isAutoplayEnabled ? "active" : ""}`}
+              onClick={() => setIsAutoplayEnabled((prev) => !prev)}
+              title={
+                isAutoplayEnabled
+                  ? `Autoplay Genre Aktif${seedSong ? ` (${seedSong.title})` : ""}`
+                  : "Autoplay Genre Nonaktif"
+              }
+            >
+              <InfinityIcon size={16} />
+            </button>
+          </div>
+
+          <div className="player-seekbar">
+            <span className="time-label">{formatTime(currentTime)}</span>
+            <input
+              type="range"
+              className="seek-slider"
+              min={0}
+              max={duration || 100}
+              step={0.1}
+              value={currentTime}
+              onChange={handleSeek}
+            />
+            <span className="time-label">{formatTime(duration)}</span>
+          </div>
+        </div>
+
+        {/* Right Volume Controls */}
+        <div className="player-right">
+          <button className="control-btn" onClick={toggleMute} title="Volume / Mute">
+            {isMuted || volume === 0 ? (
+              <VolumeX size={18} />
+            ) : volume < 0.5 ? (
+              <Volume1 size={18} />
+            ) : (
+              <Volume2 size={18} />
+            )}
+          </button>
+
+          {!IS_IOS && (
+            <input
+              type="range"
+              className="volume-slider"
+              min={0}
+              max={1}
+              step={0.01}
+              value={isMuted ? 0 : volume}
+              onChange={handleVolume}
+            />
+          )}
+
+          <button
+            className={`control-btn ${activeTab === "queue" ? "active" : ""}`}
+            onClick={() => setActiveTab(activeTab === "queue" ? "home" : "queue")}
+            title="Daftar Antrean"
+          >
+            <ListMusic size={18} />
+          </button>
+
+          {currentSong && (
+            <button
+              className={`control-btn ${isExpandedPlayerOpen && expandedTab === "lyrics" ? "active" : ""}`}
+              onClick={openLyrics}
+              title="Lirik Sinkron Realtime"
+            >
+              <Mic2 size={18} />
+            </button>
+          )}
+
+          {currentSong && (
+            <button
+              className="control-btn"
+              onClick={() => {
+                setExpandedTab("stage");
+                setIsExpandedPlayerOpen(true);
+              }}
+              title="Perbesar Layar Penuh Pemutar"
+            >
+              <Maximize2 size={18} />
+            </button>
+          )}
+        </div>
+      </footer>
+
+      {/* Floating Mini PIP Video Player when browsing while Video mode is active */}
+      {playerMode === "video" && currentStream?.video_url && !isExpandedPlayerOpen && (
+        <div
+          className="mini-pip-video-container"
+          onClick={() => setIsExpandedPlayerOpen(true)}
+          title="Klik untuk memperbesar video layar penuh"
+        >
+          <video
+            ref={miniVideoRef}
+            src={currentStream.video_url}
+            className="mini-pip-video"
+            muted
+            autoPlay
+            playsInline
+            onLoadedMetadata={() => {
+              if (miniVideoRef.current && audioRef.current) {
+                miniVideoRef.current.currentTime = audioRef.current.currentTime;
+                if (isPlaying) {
+                  miniVideoRef.current.play().catch(() => {});
+                }
+              }
+            }}
+          />
+          <div className="mini-pip-overlay">
+            <Maximize2 size={16} />
+            <span>Perbesar Video</span>
+          </div>
+        </div>
+      )}
+
+      {/* Expanded Now Playing Overlay */}
+      {isExpandedPlayerOpen && currentSong && (
+        <div className="expanded-player-overlay">
+          {/* Ambient blurred backdrop using current album art */}
+          <div
+            className="expanded-backdrop"
+            style={{ backgroundImage: `url(${getHdThumbnail(currentSong.thumbnail)})` }}
+          />
+          <div className={`expanded-backdrop-tint ${expandedTab === "lyrics" ? "lyrics-mode" : ""}`} />
+
+          {/* Top Bar / Header with Segmented Navigation */}
+          <div className="expanded-topbar">
+            <button
+              className="expanded-collapse-btn"
+              onClick={() => setIsExpandedPlayerOpen(false)}
+              title="Tutup Layar Penuh (Esc)"
+            >
+              <ChevronDown size={20} />
+              <span>Tutup</span>
+            </button>
+
+            {/* Segmented Navigation Tabs */}
+            <div className="expanded-nav-pills">
+              <button
+                className={`expanded-nav-tab ${expandedTab === "stage" ? "active" : ""}`}
+                onClick={() => handleSelectTab("stage")}
+              >
+                <Music2 size={15} />
+                <span>Pemutar</span>
+              </button>
+              <button
+                className={`expanded-nav-tab ${expandedTab === "lyrics" ? "active" : ""}`}
+                onClick={() => handleSelectTab("lyrics")}
+              >
+                <Mic2 size={15} />
+                <span>Lirik</span>
+              </button>
+              <button
+                className={`expanded-nav-tab ${expandedTab === "queue" ? "active" : ""}`}
+                onClick={() => handleSelectTab("queue")}
+              >
+                <ListMusic size={15} />
+                <span>Antrean ({queue.length})</span>
+              </button>
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              <div className="player-mode-switcher">
+                <button
+                  className={`mode-tab ${playerMode === "song" ? "active" : ""}`}
+                  onClick={() => switchPlayerMode("song")}
+                  title="Mode Lagu (Audio HD + Cover Art)"
+                >
+                  <Music2 size={14} />
+                  <span>Lagu</span>
+                </button>
+                <button
+                  className={`mode-tab ${playerMode === "video" ? "active" : ""}`}
+                  onClick={() => switchPlayerMode("video")}
+                  title="Mode Video (Music Video 720p HD)"
+                >
+                  <Film size={14} />
+                  <span>Video</span>
+                </button>
+              </div>
+
+              <button
+                className="expanded-topbar-btn"
+                onClick={() => toggleFavorite(currentSong.id)}
+                title="Favorit"
+              >
+                <Heart
+                  size={20}
+                  color={favorites.has(currentSong.id) ? "var(--accent)" : "var(--text-muted)"}
+                  fill={favorites.has(currentSong.id) ? "var(--accent)" : "none"}
+                />
+              </button>
+            </div>
+          </div>
+
+          {/* TAB 1: Stage (Cover Art / Video + Full Controls) */}
+          {expandedTab === "stage" && (
+            <div className="expanded-content">
+              {/* Left: Big Hero Artwork OR Video Player */}
+              <div className="expanded-art-container">
+                {playerMode === "song" ? (
+                  <div className={`expanded-art-card ${isPlaying ? "playing" : ""}`}>
+                    <img
+                      src={getHdThumbnail(currentSong.thumbnail)}
+                      alt={currentSong.title}
+                      className="expanded-art-img"
+                      referrerPolicy="no-referrer"
+                      onError={(e) => handleImageError(e, currentSong.thumbnail)}
+                    />
+                  </div>
+                ) : (
+                  <div className="expanded-video-card">
+                    {currentStream?.video_url ? (
+                      <>
+                        <video
+                          ref={videoRef}
+                          src={currentStream.video_url}
+                          className="expanded-video-player"
+                          muted
+                          autoPlay
+                          playsInline
+                          onClick={togglePlay}
+                          onLoadedMetadata={() => {
+                            if (videoRef.current && audioRef.current) {
+                              videoRef.current.currentTime = audioRef.current.currentTime;
+                              if (isPlaying) {
+                                videoRef.current.play().catch(() => {});
+                              }
+                            }
+                          }}
+                        />
+                        <div className="video-hd-pill">Full HD 720p</div>
+                      </>
+                    ) : (
+                      <div className="video-not-found-card">
+                        <Loader2 size={36} className="spinner" color="var(--accent)" />
+                        <span>Sedang memuat video musik Full HD...</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Right: Track Info & Full Controls */}
+              <div className="expanded-details-container">
+                <div className="expanded-track-info">
+                  <h1 className="expanded-title" title={currentSong.title}>
+                    {currentSong.title}
+                  </h1>
+                  <p className="expanded-artist" title={currentSong.artist}>
+                    {currentSong.artist}
+                  </p>
+                </div>
+
+                {/* Seekbar / Timeline */}
+                <div className="expanded-seekbar-section">
+                  <input
+                    type="range"
+                    className="expanded-seek-slider"
+                    min={0}
+                    max={duration || 100}
+                    step={0.1}
+                    value={currentTime}
+                    onChange={handleSeek}
+                  />
+                  <div className="expanded-time-row">
+                    <span>{formatTime(currentTime)}</span>
+                    <span>{formatTime(duration)}</span>
+                  </div>
+                </div>
+
+                {/* Main Playback Controls */}
+                <div className="expanded-controls-row">
+                  <button
+                    className={`expanded-control-btn ${isShuffle ? "active" : ""}`}
+                    onClick={() => setIsShuffle(!isShuffle)}
+                    title="Acak"
+                  >
+                    <Shuffle size={20} />
+                  </button>
+
+                  <button
+                    className="expanded-control-btn"
+                    onClick={handlePrevious}
+                    title="Sebelumnya"
+                  >
+                    <SkipBack size={24} />
+                  </button>
+
+                  <button
+                    className="expanded-control-btn skip-jump"
+                    onClick={() => {
+                      if (audioRef.current) {
+                        const t = Math.max(0, audioRef.current.currentTime - 10);
+                        audioRef.current.currentTime = t;
+                        setCurrentTime(t);
+                      }
+                    }}
+                    title="Mundur 10 Detik"
+                  >
+                    <RotateCcw size={20} />
+                    <span className="jump-sec">10</span>
+                  </button>
+
+                  <button
+                    className="expanded-play-btn"
+                    onClick={togglePlay}
+                    title="Putar / Jeda"
+                  >
+                    {isLoadingStream ? (
+                      <Loader2 size={32} className="spinner" />
+                    ) : isPlaying ? (
+                      <Pause size={32} fill="currentColor" />
+                    ) : (
+                      <Play size={32} fill="currentColor" style={{ marginLeft: 4 }} />
+                    )}
+                  </button>
+
+                  <button
+                    className="expanded-control-btn skip-jump"
+                    onClick={() => {
+                      if (audioRef.current) {
+                        const t = Math.min(duration, audioRef.current.currentTime + 10);
+                        audioRef.current.currentTime = t;
+                        setCurrentTime(t);
+                      }
+                    }}
+                    title="Maju 10 Detik"
+                  >
+                    <RotateCw size={20} />
+                    <span className="jump-sec">10</span>
+                  </button>
+
+                  <button
+                    className="expanded-control-btn"
+                    onClick={handleNext}
+                    title="Berikutnya"
+                  >
+                    <SkipForward size={24} />
+                  </button>
+
+                  <button
+                    className={`expanded-control-btn ${repeatMode !== "off" ? "active" : ""}`}
+                    onClick={toggleRepeat}
+                    title={`Ulangi: ${repeatMode}`}
+                  >
+                    {repeatMode === "one" ? <Repeat1 size={20} /> : <Repeat size={20} />}
+                  </button>
+
+                  <button
+                    className={`expanded-control-btn ${isAutoplayEnabled ? "active" : ""}`}
+                    onClick={() => setIsAutoplayEnabled((prev) => !prev)}
+                    title={
+                      isAutoplayEnabled
+                        ? `Autoplay Genre Aktif${seedSong ? ` (${seedSong.title})` : ""}`
+                        : "Autoplay Genre Nonaktif"
+                    }
+                  >
+                    <InfinityIcon size={20} />
+                  </button>
+                </div>
+
+                {/* Bottom Extra Toolbar: Volume + Stream Badge + Lirik button */}
+                <div className="expanded-bottom-toolbar">
+                  <div className="expanded-volume-control">
+                    <button className="expanded-vol-btn" onClick={toggleMute}>
+                      {isMuted || volume === 0 ? (
+                        <VolumeX size={18} />
+                      ) : volume < 0.5 ? (
+                        <Volume1 size={18} />
+                      ) : (
+                        <Volume2 size={18} />
+                      )}
+                    </button>
+                    {!IS_IOS && (
+                      <input
+                        type="range"
+                        className="expanded-volume-slider"
+                        min={0}
+                        max={1}
+                        step={0.01}
+                        value={isMuted ? 0 : volume}
+                        onChange={handleVolume}
+                      />
+                    )}
+                  </div>
+
+                  <div className="expanded-stream-badge">
+                    <Radio size={14} className="badge-icon pulse" />
+                    <span>
+                      {playerMode === "video" ? "720p HD • High Bitrate" : "160 kbps • Opus Hi-Fi"}
+                    </span>
+                  </div>
+
+                  <button
+                    className="expanded-queue-btn"
+                    onClick={() => handleSelectTab("lyrics")}
+                    title="Buka Lirik Sinkron"
+                  >
+                    <Mic2 size={16} />
+                    <span>Lirik</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: Synced Realtime Lyrics View */}
+          {expandedTab === "lyrics" && (
+            <div
+              key={`lyrics-view-${lyricsActivationKey}`}
+              className={`expanded-lyrics-layout ${isLyricsActivating ? "lyrics-activating" : ""}`}
+            >
+              {/* Left Column: Hero Cover Art, Title, Artist, and Full Music Controls */}
+              <div className="lyrics-sidebar">
+                <div className={`lyrics-sidebar-art ${isPlaying ? "playing" : ""}`}>
+                  <img
+                    src={getHdThumbnail(currentSong.thumbnail)}
+                    alt={currentSong.title}
+                    className="lyrics-sidebar-img"
+                    referrerPolicy="no-referrer"
+                    onError={(e) => handleImageError(e, currentSong.thumbnail)}
+                  />
+                </div>
+
+                <div className="lyrics-sidebar-info">
+                  <div className="lyrics-sidebar-title" title={currentSong.title}>
+                    {currentSong.title}
+                  </div>
+                  <div className="lyrics-sidebar-artist" title={currentSong.artist}>
+                    {currentSong.artist}
+                  </div>
+                </div>
+
+                {/* Full Controls under artwork */}
+                <div className="lyrics-sidebar-controls">
+                  <button
+                    className={`lyrics-ctrl-btn ${isShuffle ? "active" : ""}`}
+                    onClick={() => setIsShuffle(!isShuffle)}
+                    title="Acak"
+                  >
+                    <Shuffle size={18} />
+                  </button>
+
+                  <button className="lyrics-ctrl-btn" onClick={handlePrevious} title="Sebelumnya">
+                    <SkipBack size={20} />
+                  </button>
+
+                  <button
+                    className="lyrics-ctrl-play"
+                    onClick={togglePlay}
+                    title="Putar / Jeda"
+                  >
+                    {isLoadingStream ? (
+                      <Loader2 size={24} className="spinner" />
+                    ) : isPlaying ? (
+                      <Pause size={24} fill="#fff" />
+                    ) : (
+                      <Play size={24} fill="#fff" style={{ marginLeft: 3 }} />
+                    )}
+                  </button>
+
+                  <button className="lyrics-ctrl-btn" onClick={handleNext} title="Berikutnya">
+                    <SkipForward size={20} />
+                  </button>
+
+                  <button
+                    className={`lyrics-ctrl-btn ${repeatMode !== "off" ? "active" : ""}`}
+                    onClick={toggleRepeat}
+                    title={`Ulangi: ${repeatMode}`}
+                  >
+                    {repeatMode === "one" ? <Repeat1 size={18} /> : <Repeat size={18} />}
+                  </button>
+                </div>
+
+                {/* Seekbar */}
+                <div className="lyrics-sidebar-seek">
+                  <input
+                    type="range"
+                    className="expanded-seek-slider"
+                    min={0}
+                    max={duration || 100}
+                    step={0.1}
+                    value={currentTime}
+                    onChange={handleSeek}
+                  />
+                  <div className="expanded-time-row">
+                    <span>{formatTime(currentTime)}</span>
+                    <span>{formatTime(duration)}</span>
+                  </div>
+                </div>
+
+                {/* Volume Control */}
+                <div className="lyrics-sidebar-volume">
+                  <button className="expanded-vol-btn" onClick={toggleMute} title="Volume / Mute">
+                    {isMuted || volume === 0 ? (
+                      <VolumeX size={17} />
+                    ) : volume < 0.5 ? (
+                      <Volume1 size={17} />
+                    ) : (
+                      <Volume2 size={17} />
+                    )}
+                  </button>
+                  {!IS_IOS && (
+                    <input
+                      type="range"
+                      className="expanded-volume-slider"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={isMuted ? 0 : volume}
+                      onChange={handleVolume}
+                    />
+                  )}
+                </div>
+              </div>
+
+              {/* Right: Flowing Synced Lyrics Area */}
+              <div className="lyrics-stage">
+                {/* Multi-Provider Lyrics Selector Header */}
+                <div className="lyrics-provider-bar">
+                  <div className="lyrics-provider-badge">
+                    <Sparkles size={13} color="var(--accent)" />
+                    <span>
+                      Sumber:{" "}
+                      <strong>
+                        {lyricsData?.provider && lyricsData.provider !== "None"
+                          ? lyricsData.provider
+                          : "Auto (Multi-Provider)"}
+                      </strong>
+                    </span>
+                  </div>
+                  <div className="lyrics-provider-tabs">
+                    {(["auto", "lrclib", "betterlyrics", "lrc.red"] as const).map((prov) => (
+                      <button
+                        key={prov}
+                        className={`provider-chip ${lyricsProvider === prov ? "active" : ""}`}
+                        onClick={() => setLyricsProvider(prov)}
+                        title={`Gunakan provider ${prov.toUpperCase()}`}
+                      >
+                        {prov === "auto"
+                          ? "Otomatis"
+                          : prov === "lrclib"
+                          ? "LRCLIB"
+                          : prov === "betterlyrics"
+                          ? "BetterLyrics"
+                          : "lrc.red"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {isLoadingLyrics ? (
+                  <div className="lyrics-empty-state">
+                    <Loader2 size={36} className="spinner" color="var(--accent)" />
+                    <p>Sedang mencari dan menyinkronkan lirik...</p>
+                  </div>
+                ) : lyricsData?.instrumental ? (
+                  <div className="lyrics-empty-state">
+                    <Music2 size={48} color="var(--accent)" />
+                    <h3>Musik Instrumental</h3>
+                    <p>Lagu ini tidak memiliki vokal atau lirik kata-per-kata.</p>
+                  </div>
+                ) : parsedLyrics.length > 0 ? (
+                  <>
+                    <div
+                      className="lyrics-scroll-container"
+                      ref={lyricsContainerRef}
+                      onScroll={handleLyricsScroll}
+                    >
+                      {parsedLyrics.map((line, idx) => {
+                        const isActive = idx === activeLyricIndex;
+                        const isPast = activeLyricIndex >= 0 && idx < activeLyricIndex;
+                        const distance = activeLyricIndex >= 0 ? Math.abs(idx - activeLyricIndex) : idx;
+                        const clampedDist = Math.min(distance, 4);
+                        const lyricAlpha = isActive ? 1 : Math.max(0.18, 0.56 - 0.09 * clampedDist);
+                        const lyricBlur = isActive ? 0 : clampedDist * 0.8;
+
+                        return (
+                          <div
+                            key={idx}
+                            id={`lyric-line-${idx}`}
+                            className={`lyric-line ${isActive ? "active" : isPast ? "past" : "future"}`}
+                            style={
+                              {
+                                "--lyric-alpha": lyricAlpha,
+                                "--lyric-blur": `${lyricBlur}px`,
+                                ...(isLyricsActivating
+                                  ? { animationDelay: `${Math.min(idx, 18) * 0.035}s` }
+                                  : {}),
+                              } as React.CSSProperties
+                            }
+                            onClick={() => handleLyricClick(line.time)}
+                            title={`Lompat ke ${formatTime(line.time)}`}
+                          >
+                            {isActive && line.syllables && line.syllables.length > 0 ? (
+                              <span className="syllable-wrapper">
+                                {line.syllables.map((syl, sIdx) => {
+                                  const wordStart = syl.time;
+                                  const wordEnd = syl.endTime ?? wordStart + 0.35;
+                                  return (
+                                    <React.Fragment key={sIdx}>
+                                      <span
+                                        className="auralys-word"
+                                        data-start={wordStart}
+                                        data-end={wordEnd}
+                                      >
+                                        {syl.text}
+                                      </span>
+                                      {sIdx < line.syllables!.length - 1 ? " " : ""}
+                                    </React.Fragment>
+                                  );
+                                })}
+                              </span>
+                            ) : (
+                              line.text
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {isUserScrollingLyrics && (
+                      <button className="lyrics-sync-pill" onClick={scrollToActiveLyric}>
+                        <Sparkles size={14} />
+                        <span>Kembali ke Lirik Aktif</span>
+                      </button>
+                    )}
+                  </>
+                ) : lyricsData?.plain_lyrics ? (
+                  <div className="lyrics-scroll-container">
+                    <div className="lyrics-plain-text">
+                      {lyricsData.plain_lyrics}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="lyrics-empty-state">
+                    <AlignLeft size={44} color="var(--text-faint)" />
+                    <h3>Lirik Belum Tersedia</h3>
+                    <p>Lirik belum terdaftar di database untuk lagu ini.</p>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: Expanded Queue */}
+          {expandedTab === "queue" && (
+            <div className="expanded-queue-layout">
+              <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 16 }}>Daftar Antrean Pemutaran</h2>
+              <div className="song-list">
+                {queue.map((song, idx) => (
+                  <div
+                    key={`${song.id}-${idx}`}
+                    className={`song-row ${idx === currentIndex ? "active" : ""}`}
+                    onClick={() => {
+                      setCurrentIndex(idx);
+                      playSong(song);
+                    }}
+                  >
+                    <span style={{ fontSize: 13, color: "var(--text-faint)", width: 24 }}>
+                      {idx + 1}
+                    </span>
+                    <img
+                      src={getHdThumbnail(song.thumbnail)}
+                      alt={song.title}
+                      className="row-thumb"
+                      referrerPolicy="no-referrer"
+                      onError={(e) => handleImageError(e, song.thumbnail)}
+                    />
+                    <div className="row-info">
+                      <span className="row-title">{song.title}</span>
+                      <span className="row-artist">{song.artist}</span>
+                    </div>
+                    {idx === currentIndex && (
+                      <Radio size={16} color="var(--accent)" className="spinner" />
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
