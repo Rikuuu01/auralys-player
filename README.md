@@ -35,12 +35,17 @@ Aplikasi pemutar musik desktop Windows kustom berbasis **Rust + React + Tauri v2
    - Di ponsel, navigasi tampil sebagai dock di **dasar layar** (di bawah mini player). Mini player melayang tepat di atas dock dengan sudut membulat; konten diberi ruang bawah agar tidak tertutup keduanya.
    - Halaman **Kamu** menampilkan profil lokal, statistik (total lagu diputar, jumlah favorit, riwayat pencarian), daftar **Favorit Kamu**, dan **Sering Diputar**.
 
-6. **Rust Backend (InnerTube Extraction)**:
+6. **Lirik Sinkron ala Apple Music**:
+   - Transisi baris aktif yang mulus: tipografi tiap baris identik di semua state (tanpa reflow/lompatan saat berganti baris), penekanan lewat `transform: scale()` + `opacity` + sapuan kata-per-kata, dan baris jauh memudar/blur bertahap.
+   - Auto-scroll memakai animasi rAF dengan easing `easeOutCubic` (bukan `scroll-behavior: smooth`), jadi baris aktif selalu mendarat tepat di tengah; gulir manual (wheel/sentuhan) langsung mengambil alih, memunculkan pill **Kembali ke Lirik Aktif**, lalu kembali otomatis setelah 4 detik.
+   - Satu ambang waktu (`LYRIC_ACTIVE_LEAD = 0.15s`) untuk rAF, `timeupdate`, dan klik baris — tidak ada kedipan dua baris; baris di-memo (`React.memo`) sehingga hanya baris sekitar yang dirender ulang; span kata selalu ada di DOM dan progress-nya ditulis langsung ke CSS variable (60/120fps, aman di HP).
+
+7. **Rust Backend (InnerTube Extraction)**:
    - `search_music`: Query ke endpoint `https://music.youtube.com/youtubei/v1/search` (Client `WEB_REMIX`).
    - `get_home_feed`: Mengambil chart resmi dari `https://music.youtube.com/youtubei/v1/browse` (`FEmusic_charts`, lalu playlist chart regional) dan rak tematik paralel; mengembalikan `{ trending, trending_title, shelves }`.
    - `get_stream_url`: Ekstraksi stream audio langsung dari `https://www.youtube.com/youtubei/v1/player` dengan fallback multi-client (`VISIONOS` → `ANDROID_VR` → `IOS`), menghasilkan URL audio HTTPS langsung (`googlevideo.com`) berformat AAC/Opus. Proxy lokal `127.0.0.1` meneruskan stream dengan retry URL segar bila token kedaluwarsa.
 
-7. **Pemutaran di Background (Android & iOS)**:
+8. **Pemutaran di Background (Android & iOS)**:
    - Android: foreground service `PlaybackService` + wake lock + notifikasi media (tombol Sebelumnya / Putar-Jeda / Berikutnya) menjaga audio WebView tetap jalan saat aplikasi di background atau layar terkunci. `MainActivity.onPause()` langsung me-resume WebView agar Chromium tidak menghentikan audio.
    - iOS: `UIBackgroundModes: audio` + `AVAudioSession` kategori `playback`, elemen `<audio>` permanen di DOM, dan pemulihan otomatis bila WKWebView menjeda audio tanpa diminta (mis. saat pindah tab Pemutar/Lirik/Antrean atau kembali dari background).
    - Koreksi durasi iOS: AVFoundation membaca file AAC fMP4 dari `googlevideo` sebagai 2x durasi aslinya (lagu 3:33 terbaca 7:06 lalu hening setelah sampel terakhir). `get_stream_url` kini mengirim `audio_duration` asli (dari `approxDurationMs` / parameter `dur` URL), dan UI memakai durasi itu untuk total waktu, seekbar, MediaSession, serta berpindah lagu di akhir asli meskipun engine masih melaporkan sisa hening.

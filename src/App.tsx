@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Play,
@@ -172,6 +172,115 @@ export function parseLrc(lrc?: string): LyricLine[] {
 
   return result;
 }
+
+// ===== Sinkronisasi lirik yang mulus (ala Apple Music) =====
+// Satu ambang waktu untuk semua sumber (rAF, timeupdate, klik baris) supaya
+// indeks baris aktif tidak pernah saling bertabrakan di batas pergantian baris.
+const LYRIC_ACTIVE_LEAD = 0.15;
+
+function findActiveLyricIndex(lines: LyricLine[], time: number): number {
+  const t = time + LYRIC_ACTIVE_LEAD;
+  let lo = 0;
+  let hi = lines.length - 1;
+  let ans = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (lines[mid].time <= t) {
+      ans = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return ans;
+}
+
+// Sapuan isi kata-per-kata pada baris aktif. Ditulis langsung ke CSS custom
+// property tiap kata tanpa re-render React supaya tetap 60/120fps.
+function updateLyricWordSweep(lineEl: HTMLElement, time: number): void {
+  const words = lineEl.querySelectorAll<HTMLElement>(".auralys-word");
+  for (let w = 0; w < words.length; w++) {
+    const el = words[w];
+    const start = parseFloat(el.dataset.start || "0");
+    const end = parseFloat(el.dataset.end || "0");
+    const dur = Math.max(0.05, end - start);
+    const p = Math.max(0, Math.min(1, (time - start) / dur));
+    const s1 = p <= 0 ? -8 : p * 108 - 8;
+    const s2 = p >= 1 ? 108 : s1 + 8;
+    el.style.setProperty("--wp1", `${s1.toFixed(1)}%`);
+    el.style.setProperty("--wp2", `${s2.toFixed(1)}%`);
+  }
+}
+
+const formatLyricTooltipTime = (secs: number): string => {
+  if (!Number.isFinite(secs)) return "0:00";
+  const m = Math.floor(secs / 60);
+  const s = Math.floor(secs % 60);
+  return `${m}:${s < 10 ? "0" : ""}${s}`;
+};
+
+interface LyricLineRowProps {
+  line: LyricLine;
+  index: number;
+  isActive: boolean;
+  isPast: boolean;
+  alpha: number;
+  blur: number;
+  scale: number;
+  isActivating: boolean;
+  onSelect: (lineTime: number) => void;
+}
+
+// Baris lirik di-memo: saat baris aktif berganti, hanya baris di sekitar
+// baris aktif yang dirender ulang — bukan seluruh daftar lirik.
+const LyricLineRow = React.memo(function LyricLineRow({
+  line,
+  index,
+  isActive,
+  isPast,
+  alpha,
+  blur,
+  scale,
+  isActivating,
+  onSelect,
+}: LyricLineRowProps) {
+  const words = line.syllables && line.syllables.length > 0 ? line.syllables : null;
+  return (
+    <div
+      id={`lyric-line-${index}`}
+      className={`lyric-line ${isActive ? "active" : isPast ? "past" : "future"}`}
+      style={
+        {
+          "--lyric-alpha": alpha,
+          "--lyric-blur": `${blur}px`,
+          "--lyric-scale": scale,
+          ...(isActivating ? { animationDelay: `${Math.min(index, 18) * 0.035}s` } : {}),
+        } as React.CSSProperties
+      }
+      onClick={() => onSelect(line.time)}
+      title={`Lompat ke ${formatLyricTooltipTime(line.time)}`}
+    >
+      {words ? (
+        <span className="syllable-wrapper">
+          {words.map((syl, sIdx) => {
+            const wordStart = syl.time;
+            const wordEnd = syl.endTime ?? wordStart + 0.35;
+            return (
+              <React.Fragment key={sIdx}>
+                <span className="auralys-word" data-start={wordStart} data-end={wordEnd}>
+                  {syl.text}
+                </span>
+                {sIdx < words.length - 1 ? " " : ""}
+              </React.Fragment>
+            );
+          })}
+        </span>
+      ) : (
+        line.text
+      )}
+    </div>
+  );
+});
 
 type TabType = "home" | "search" | "you";
 
@@ -584,6 +693,9 @@ export default function App() {
   const parsedLyricsRef = useRef<LyricLine[]>([]);
   const lyricsContainerRef = useRef<HTMLDivElement | null>(null);
   const userScrollTimeoutRef = useRef<any>(null);
+  const lyricsScrollAnimRef = useRef<number | null>(null);
+  const lyricsProgrammaticScrollRef = useRef(false);
+  const lyricsLastProgrammaticTopRef = useRef(-1);
   const handleNextRef = useRef<() => void>(() => {});
   const handlePreviousRef = useRef<() => void>(() => {});
   const autoplayReqIdRef = useRef<number>(0);
@@ -668,6 +780,20 @@ export default function App() {
 
   useEffect(() => {
     parsedLyricsRef.current = parsedLyrics;
+    // Lirik baru (ganti lagu / provider): batalkan animasi gulir lama dan mulai dari atas
+    if (lyricsScrollAnimRef.current !== null) {
+      cancelAnimationFrame(lyricsScrollAnimRef.current);
+      lyricsScrollAnimRef.current = null;
+    }
+    lyricsProgrammaticScrollRef.current = false;
+    lyricsLastProgrammaticTopRef.current = 0;
+    if (lyricsContainerRef.current) {
+      lyricsContainerRef.current.scrollTop = 0;
+    }
+    if (parsedLyrics.length > 0) {
+      const cur = audioRef.current ? audioRef.current.currentTime : 0;
+      setActiveLyricIndex(findActiveLyricIndex(parsedLyrics, cur));
+    }
   }, [parsedLyrics]);
 
   // Close expanded player with Escape key
@@ -763,18 +889,15 @@ export default function App() {
         computeEffectiveDuration(audio.duration, expectedDurationRef.current)
       );
 
-      // Realtime lyric line sync
+      // Realtime lyric line sync (ambang sama dengan loop rAF)
       const lines = parsedLyricsRef.current;
       if (lines.length > 0) {
-        let activeIdx = -1;
-        for (let i = 0; i < lines.length; i++) {
-          if (lines[i].time <= cur + 0.25) {
-            activeIdx = i;
-          } else {
-            break;
-          }
-        }
+        const activeIdx = findActiveLyricIndex(lines, cur);
         setActiveLyricIndex(activeIdx);
+        if (activeIdx >= 0) {
+          const activeEl = document.getElementById(`lyric-line-${activeIdx}`);
+          if (activeEl) updateLyricWordSweep(activeEl, cur);
+        }
       }
 
       if (videoRef.current && !videoRef.current.paused) {
@@ -1115,32 +1238,14 @@ export default function App() {
 
         const lines = parsedLyricsRef.current;
         if (lines.length > 0) {
-          let activeIdx = -1;
-          for (let i = 0; i < lines.length; i++) {
-            if (lines[i].time <= cur + 0.15) {
-              activeIdx = i;
-            } else {
-              break;
-            }
-          }
+          const activeIdx = findActiveLyricIndex(lines, cur);
           setActiveLyricIndex((prev) => (prev !== activeIdx ? activeIdx : prev));
 
+          // Semua baris sudah membawa span kata, jadi sapuan bisa langsung ditulis
+          // ke baris baru bahkan sebelum React selesai mengganti kelas aktif.
           if (activeIdx >= 0) {
             const activeEl = document.getElementById(`lyric-line-${activeIdx}`);
-            if (activeEl) {
-              const words = activeEl.querySelectorAll<HTMLElement>(".auralys-word");
-              for (let w = 0; w < words.length; w++) {
-                const el = words[w];
-                const start = parseFloat(el.dataset.start || "0");
-                const end = parseFloat(el.dataset.end || "0");
-                const dur = Math.max(0.05, end - start);
-                const p = Math.max(0, Math.min(1, (cur - start) / dur));
-                const s1 = p * 108 - 8;
-                const s2 = s1 + 8;
-                el.style.setProperty("--wp1", `${s1.toFixed(1)}%`);
-                el.style.setProperty("--wp2", `${s2.toFixed(1)}%`);
-              }
-            }
+            if (activeEl) updateLyricWordSweep(activeEl, cur);
           }
         }
       }
@@ -1198,7 +1303,93 @@ export default function App() {
     };
   }, [currentSong?.id, lyricsProvider]);
 
-  // Smooth auto-scroll lyrics to keep active line centered without scrolling ancestor viewport
+  // Gulir mulus ala Apple Music: animasi rAF dengan easing (bukan scroll-behavior CSS),
+  // sehingga baris aktif selalu mendarat tepat di tengah dan gerakan bisa dihentikan
+  // dengan mulus begitu pengguna menyentuh/menggulir sendiri.
+  const stopLyricsAutoScroll = () => {
+    if (lyricsScrollAnimRef.current !== null) {
+      cancelAnimationFrame(lyricsScrollAnimRef.current);
+      lyricsScrollAnimRef.current = null;
+    }
+    lyricsProgrammaticScrollRef.current = false;
+  };
+
+  const animateLyricsScrollTo = (targetTop: number) => {
+    const container = lyricsContainerRef.current;
+    if (!container) return;
+    const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
+    const target = Math.max(0, Math.min(maxTop, targetTop));
+    const start = container.scrollTop;
+    const delta = target - start;
+    if (lyricsScrollAnimRef.current !== null) {
+      cancelAnimationFrame(lyricsScrollAnimRef.current);
+      lyricsScrollAnimRef.current = null;
+    }
+    lyricsLastProgrammaticTopRef.current = target;
+    if (Math.abs(delta) < 1) {
+      lyricsProgrammaticScrollRef.current = false;
+      return;
+    }
+    lyricsProgrammaticScrollRef.current = true;
+    const startedAt = performance.now();
+    const duration = Math.min(820, Math.max(340, 300 + Math.abs(delta) * 0.4));
+    const step = (now: number) => {
+      const c = lyricsContainerRef.current;
+      if (!c || !lyricsProgrammaticScrollRef.current) {
+        lyricsScrollAnimRef.current = null;
+        return;
+      }
+      const p = Math.min(1, (now - startedAt) / duration);
+      // easeOutCubic: melaju halus lalu melambat lembut tepat di baris aktif
+      const eased = 1 - Math.pow(1 - p, 3);
+      c.scrollTop = start + delta * eased;
+      if (p < 1) {
+        lyricsScrollAnimRef.current = requestAnimationFrame(step);
+      } else {
+        c.scrollTop = target;
+        lyricsScrollAnimRef.current = null;
+        lyricsProgrammaticScrollRef.current = false;
+        lyricsLastProgrammaticTopRef.current = target;
+      }
+    };
+    lyricsScrollAnimRef.current = requestAnimationFrame(step);
+  };
+
+  const scrollLyricsToLine = (index: number) => {
+    const container = lyricsContainerRef.current;
+    if (!container || index < 0) return;
+    const el = document.getElementById(`lyric-line-${index}`);
+    if (!el) return;
+    // offsetTop relatif terhadap .lyrics-scroll-container (position: relative)
+    const target = el.offsetTop + el.offsetHeight / 2 - container.clientHeight / 2;
+    animateLyricsScrollTo(target);
+  };
+
+  const markLyricsUserScroll = () => {
+    stopLyricsAutoScroll();
+    lyricsLastProgrammaticTopRef.current = -1;
+    setIsUserScrollingLyrics(true);
+    if (userScrollTimeoutRef.current) clearTimeout(userScrollTimeoutRef.current);
+    userScrollTimeoutRef.current = setTimeout(() => {
+      setIsUserScrollingLyrics(false);
+    }, 4000);
+  };
+
+  const handleLyricsScroll = () => {
+    const container = lyricsContainerRef.current;
+    if (!container) return;
+    // Abaikan event scroll yang berasal dari animasi otomatis kita sendiri
+    if (lyricsProgrammaticScrollRef.current) return;
+    if (Math.abs(container.scrollTop - lyricsLastProgrammaticTopRef.current) < 2) return;
+    markLyricsUserScroll();
+  };
+
+  // Wheel / sentuhan pengguna: hentikan animasi otomatis, beri kendali penuh ke pengguna
+  const handleLyricsUserInteract = () => {
+    markLyricsUserScroll();
+  };
+
+  // Auto-scroll: jaga baris aktif tetap di tengah tanpa memicu mode "user scroll"
   useEffect(() => {
     if (
       isExpandedPlayerOpen &&
@@ -1207,50 +1398,55 @@ export default function App() {
       !isUserScrollingLyrics &&
       lyricsContainerRef.current
     ) {
-      const container = lyricsContainerRef.current;
-      const el = document.getElementById(`lyric-line-${activeLyricIndex}`);
-      if (el) {
-        const containerHeight = container.clientHeight;
-        const elTop = el.offsetTop;
-        const elHeight = el.clientHeight;
-        const targetScrollTop = elTop - (containerHeight / 2) + (elHeight / 2);
-        container.scrollTo({
-          top: Math.max(0, targetScrollTop),
-          behavior: "smooth",
-        });
-      }
+      scrollLyricsToLine(activeLyricIndex);
     }
-  }, [activeLyricIndex, isExpandedPlayerOpen, expandedTab, isUserScrollingLyrics]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeLyricIndex, parsedLyrics, isExpandedPlayerOpen, expandedTab, isUserScrollingLyrics]);
 
-  const handleLyricsScroll = () => {
-    setIsUserScrollingLyrics(true);
+  // Tulis progress kata baris aktif tepat sebelum paint (anti-kilatan abu-abu saat ganti baris)
+  useLayoutEffect(() => {
+    if (!isExpandedPlayerOpen || expandedTab !== "lyrics" || activeLyricIndex < 0) return;
+    const activeEl = document.getElementById(`lyric-line-${activeLyricIndex}`);
+    if (activeEl) {
+      const cur = audioRef.current ? audioRef.current.currentTime : 0;
+      updateLyricWordSweep(activeEl, cur);
+    }
+  }, [activeLyricIndex, parsedLyrics, isExpandedPlayerOpen, expandedTab]);
+
+  // Saat keluar dari tab lirik: hentikan animasi gulir & reset status user scroll
+  useEffect(() => {
+    if (isExpandedPlayerOpen && expandedTab === "lyrics") return;
+    stopLyricsAutoScroll();
     if (userScrollTimeoutRef.current) {
       clearTimeout(userScrollTimeoutRef.current);
+      userScrollTimeoutRef.current = null;
     }
-    userScrollTimeoutRef.current = setTimeout(() => {
-      setIsUserScrollingLyrics(false);
-    }, 4000);
-  };
+    setIsUserScrollingLyrics(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isExpandedPlayerOpen, expandedTab]);
+
+  // Bersihkan resource saat komponen dilepas
+  useEffect(() => {
+    return () => {
+      if (lyricsScrollAnimRef.current !== null) cancelAnimationFrame(lyricsScrollAnimRef.current);
+      if (userScrollTimeoutRef.current) clearTimeout(userScrollTimeoutRef.current);
+    };
+  }, []);
 
   const scrollToActiveLyric = () => {
-    setIsUserScrollingLyrics(false);
-    if (activeLyricIndex >= 0 && lyricsContainerRef.current) {
-      const container = lyricsContainerRef.current;
-      const el = document.getElementById(`lyric-line-${activeLyricIndex}`);
-      if (el) {
-        const containerHeight = container.clientHeight;
-        const elTop = el.offsetTop;
-        const elHeight = el.clientHeight;
-        const targetScrollTop = elTop - (containerHeight / 2) + (elHeight / 2);
-        container.scrollTo({
-          top: Math.max(0, targetScrollTop),
-          behavior: "smooth",
-        });
-      }
+    if (userScrollTimeoutRef.current) {
+      clearTimeout(userScrollTimeoutRef.current);
+      userScrollTimeoutRef.current = null;
+    }
+    if (isUserScrollingLyrics) {
+      // Efek auto-scroll akan menggulir ke baris aktif begitu state ini false
+      setIsUserScrollingLyrics(false);
+    } else {
+      scrollLyricsToLine(activeLyricIndex);
     }
   };
 
-  const handleLyricClick = (lineTime: number) => {
+  const handleLyricClick = useCallback((lineTime: number) => {
     if (audioRef.current) {
       audioRef.current.currentTime = lineTime;
       setCurrentTime(lineTime);
@@ -1261,8 +1457,22 @@ export default function App() {
     if (miniVideoRef.current) {
       miniVideoRef.current.currentTime = lineTime;
     }
+    if (userScrollTimeoutRef.current) {
+      clearTimeout(userScrollTimeoutRef.current);
+      userScrollTimeoutRef.current = null;
+    }
+    // Langsung tandai baris yang diklik (termasuk saat lagu sedang dijeda)
+    const lines = parsedLyricsRef.current;
+    if (lines.length > 0) {
+      const idx = findActiveLyricIndex(lines, lineTime);
+      if (idx >= 0) {
+        setActiveLyricIndex(idx);
+        const targetEl = document.getElementById(`lyric-line-${idx}`);
+        if (targetEl) updateLyricWordSweep(targetEl, lineTime);
+      }
+    }
     setIsUserScrollingLyrics(false);
-  };
+  }, []);
 
   const handleSelectTab = (tab: "stage" | "lyrics" | "queue") => {
     if (tab === "lyrics" && expandedTab !== "lyrics") {
@@ -3333,55 +3543,33 @@ export default function App() {
                       className="lyrics-scroll-container"
                       ref={lyricsContainerRef}
                       onScroll={handleLyricsScroll}
+                      onWheel={handleLyricsUserInteract}
+                      onTouchStart={handleLyricsUserInteract}
                     >
                       {parsedLyrics.map((line, idx) => {
                         const isActive = idx === activeLyricIndex;
                         const isPast = activeLyricIndex >= 0 && idx < activeLyricIndex;
                         const distance = activeLyricIndex >= 0 ? Math.abs(idx - activeLyricIndex) : idx;
                         const clampedDist = Math.min(distance, 4);
-                        const lyricAlpha = isActive ? 1 : Math.max(0.18, 0.56 - 0.09 * clampedDist);
-                        const lyricBlur = isActive ? 0 : clampedDist * 0.8;
+                        const lyricAlpha = isActive ? 1 : Math.max(0.18, 0.58 - 0.1 * clampedDist);
+                        const lyricBlur = isActive ? 0 : clampedDist * 0.7;
+                        // Skala bertahap gaya Apple Music: baris aktif paling besar,
+                        // makin jauh makin kecil (hanya transform, tanpa reflow layout).
+                        const lyricScale = isActive ? 1.035 : Math.max(0.92, 0.985 - clampedDist * 0.014);
 
                         return (
-                          <div
+                          <LyricLineRow
                             key={idx}
-                            id={`lyric-line-${idx}`}
-                            className={`lyric-line ${isActive ? "active" : isPast ? "past" : "future"}`}
-                            style={
-                              {
-                                "--lyric-alpha": lyricAlpha,
-                                "--lyric-blur": `${lyricBlur}px`,
-                                ...(isLyricsActivating
-                                  ? { animationDelay: `${Math.min(idx, 18) * 0.035}s` }
-                                  : {}),
-                              } as React.CSSProperties
-                            }
-                            onClick={() => handleLyricClick(line.time)}
-                            title={`Lompat ke ${formatTime(line.time)}`}
-                          >
-                            {isActive && line.syllables && line.syllables.length > 0 ? (
-                              <span className="syllable-wrapper">
-                                {line.syllables.map((syl, sIdx) => {
-                                  const wordStart = syl.time;
-                                  const wordEnd = syl.endTime ?? wordStart + 0.35;
-                                  return (
-                                    <React.Fragment key={sIdx}>
-                                      <span
-                                        className="auralys-word"
-                                        data-start={wordStart}
-                                        data-end={wordEnd}
-                                      >
-                                        {syl.text}
-                                      </span>
-                                      {sIdx < line.syllables!.length - 1 ? " " : ""}
-                                    </React.Fragment>
-                                  );
-                                })}
-                              </span>
-                            ) : (
-                              line.text
-                            )}
-                          </div>
+                            line={line}
+                            index={idx}
+                            isActive={isActive}
+                            isPast={isPast}
+                            alpha={lyricAlpha}
+                            blur={lyricBlur}
+                            scale={lyricScale}
+                            isActivating={isLyricsActivating}
+                            onSelect={handleLyricClick}
+                          />
                         );
                       })}
                     </div>

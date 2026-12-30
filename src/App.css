@@ -1914,13 +1914,15 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
 @keyframes lyricLineEntrance {
   0% {
     opacity: 0;
-    transform: translateY(22px) scale(0.94);
+    transform: translateY(18px) scale(0.94);
     filter: blur(5px);
   }
   100% {
-    opacity: 1;
-    transform: translateY(0) scale(0.97);
-    filter: blur(0.5px);
+    /* Berakhir persis di nilai alami tiap baris supaya tidak ada lompatan
+       saat kelas animasi dilepas setelah 1,15 detik. */
+    opacity: var(--lyric-alpha, 0.56);
+    transform: translateY(0) scale(var(--lyric-scale, 0.94));
+    filter: blur(var(--lyric-blur, 0.5px));
   }
 }
 
@@ -2229,11 +2231,15 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
 }
 
 .lyrics-scroll-container {
+  /* offsetParent untuk .lyric-line: offsetTop dihitung relatif ke kontainer ini */
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  scroll-behavior: smooth;
+  /* Tanpa scroll-behavior: smooth — animasi gulir dijalankan rAF di App.tsx */
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 140px 32px 180px 16px;
   display: flex;
   flex-direction: column;
@@ -2258,26 +2264,30 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
   display: block;
   width: fit-content;
   max-width: 96%;
+  /* Tipografi SAMA untuk semua state: tidak ada reflow / lompatan saat baris jadi aktif.
+     Penekanan baris aktif memakai transform + opacity + warna kata saja. */
   font-size: 30px;
   font-weight: 700;
   line-height: 1.5;
-  color: #ffffff;
+  letter-spacing: -0.015em;
+  color: rgba(255, 255, 255, 0.96);
   opacity: var(--lyric-alpha, 0.56);
   filter: blur(var(--lyric-blur, 0.8px));
   cursor: pointer;
   padding: 6px 10px;
   border-radius: 12px;
-  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1),
-              opacity 0.42s ease,
-              filter 0.42s ease;
   transform-origin: left center;
+  transform: scale(var(--lyric-scale, 0.94));
+  transition: transform 0.62s cubic-bezier(0.22, 1, 0.36, 1),
+              opacity 0.52s cubic-bezier(0.22, 1, 0.36, 1),
+              filter 0.52s ease;
   user-select: none;
-  transform: scale(0.94);
-  will-change: transform, opacity, filter;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .lyric-line:hover:not(.active) {
-  opacity: min(0.8, calc(var(--lyric-alpha, 0.45) + 0.25));
+  opacity: min(0.82, calc(var(--lyric-alpha, 0.45) + 0.28));
   filter: blur(0px);
 }
 
@@ -2286,20 +2296,14 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
 }
 
 .lyric-line.past {
-  opacity: var(--lyric-alpha, 0.47);
-  filter: blur(var(--lyric-blur, 0.8px));
-  transform: scale(0.94);
   animation: none;
 }
 
 .lyric-line.active {
   color: #ffffff;
-  font-size: 30px;
-  font-weight: 800;
-  letter-spacing: -0.015em;
   opacity: 1;
   filter: blur(0px);
-  transform: scale(1);
+  transform: scale(var(--lyric-scale, 1.035));
   background: transparent;
   border: none;
   box-shadow: none;
@@ -2318,6 +2322,16 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
   width: 100%;
 }
 
+/* Baris non-aktif: span kata tetap ada di DOM (tanpa ganti struktur saat aktif)
+   tetapi tampil sebagai teks putih solid, bukan gradient. */
+.lyric-line:not(.active) .auralys-word {
+  background: none;
+  -webkit-background-clip: border-box;
+  background-clip: border-box;
+  color: inherit;
+  -webkit-text-fill-color: currentColor;
+}
+
 .auralys-word {
   display: inline;
   --wp1: -8%;
@@ -2326,8 +2340,10 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
     90deg,
     #ffffff 0%,
     #ffffff var(--wp1),
-    rgba(255, 255, 255, 0.35) var(--wp2),
-    rgba(255, 255, 255, 0.35) 100%
+    /* Kata yang belum tersapu tetap lebih terang dari baris non-aktif terdekat
+       (0.48), supaya baris aktif tidak meredup sesaat saat baru berganti. */
+    rgba(255, 255, 255, 0.6) var(--wp2),
+    rgba(255, 255, 255, 0.6) 100%
   );
   -webkit-background-clip: text;
   background-clip: text;
@@ -2417,11 +2433,8 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
     width: 80px;
     height: 80px;
   }
-  .lyric-line.active {
-    font-size: 24px;
-  }
   .lyric-line {
-    font-size: 18px;
+    font-size: 21px;
   }
 }
 
@@ -3212,7 +3225,8 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
   .lyric-line.active {
     filter: none;
     will-change: auto;
-    transition: opacity 0.25s ease, transform 0.25s ease;
+    transition: transform 0.52s cubic-bezier(0.22, 1, 0.36, 1),
+                opacity 0.45s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .lyrics-sidebar-info {
@@ -3335,17 +3349,13 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
 
   .lyrics-scroll-container {
     padding: 90px 10px 130px 6px;
-    gap: 16px;
+    gap: 17px;
   }
 
   .lyric-line {
-    font-size: 19px;
+    font-size: 19.5px;
     padding: 4px 6px;
     max-width: 100%;
-  }
-
-  .lyric-line.active {
-    font-size: 23px;
   }
 
   .lyrics-sync-pill {
@@ -3385,6 +3395,10 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
    (on iOS a tapped element keeps :hover until you tap elsewhere)
    ========================================================= */
 @media (hover: none) {
+  .lyric-line:hover:not(.active) {
+    opacity: var(--lyric-alpha, 0.56);
+  }
+
   .home-chip:hover {
     background: var(--bg-card);
     color: var(--text-main);
