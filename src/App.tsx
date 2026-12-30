@@ -312,6 +312,26 @@ export default function App() {
   const handleNextRef = useRef<() => void>(() => {});
   const handlePreviousRef = useRef<() => void>(() => {});
   const autoplayReqIdRef = useRef<number>(0);
+  // Playback reliability helpers
+  const playReqIdRef = useRef(0);
+  const loadingStreamRef = useRef(false);
+  const unlockingAudioRef = useRef(false);
+  const unlockSrcRef = useRef<string | null>(null);
+  const currentSongRef = useRef<Song | null>(null);
+  const activeSongRef = useRef<Song | null>(null);
+  const queueRef = useRef<Song[]>([]);
+  const playerModeRef = useRef<"song" | "video">("song");
+  const recoveringRef = useRef(false);
+  const consecutiveFailuresRef = useRef(0);
+  const lastStreamErrorRef = useRef<string>("");
+  const lastProgressAtRef = useRef<number>(0);
+  const lastProgressTimeRef = useRef<number>(-1);
+  const skipTimerRef = useRef<number | null>(null);
+  const handleAudioErrorRef = useRef<() => void>(() => {});
+
+  currentSongRef.current = currentSong;
+  queueRef.current = queue;
+  playerModeRef.current = playerMode;
 
   useEffect(() => {
     parsedLyricsRef.current = parsedLyrics;
@@ -371,6 +391,8 @@ export default function App() {
 
     audio.ontimeupdate = () => {
       const cur = audio.currentTime;
+      lastProgressAtRef.current = performance.now();
+      lastProgressTimeRef.current = cur;
       setCurrentTime(cur);
       updateMediaSessionPosition(audio);
 
@@ -401,13 +423,27 @@ export default function App() {
     };
 
     audio.onloadedmetadata = () => {
+      if (unlockingAudioRef.current) return;
       setDuration(audio.duration);
       updateMediaSessionPosition(audio);
     };
 
     // Keep React state in sync when playback is toggled from the lock screen / headset controls
-    audio.onplay = () => setIsPlaying(true);
-    audio.onpause = () => setIsPlaying(false);
+    audio.onplay = () => {
+      if (unlockingAudioRef.current) return;
+      lastProgressAtRef.current = performance.now();
+      setIsPlaying(true);
+    };
+    audio.onplaying = () => {
+      lastProgressAtRef.current = performance.now();
+    };
+    audio.onseeking = () => {
+      lastProgressAtRef.current = performance.now();
+    };
+    audio.onpause = () => {
+      if (unlockingAudioRef.current) return;
+      setIsPlaying(false);
+    };
 
     audio.onended = () => {
       handleNextRef.current();
@@ -448,28 +484,103 @@ export default function App() {
     }
 
     audio.onerror = () => {
-      // Abaikan jika src kosong, mengarah ke halaman lokal, atau dibatalkan oleh user
-      if (!audio.src || audio.src === "" || audio.src === window.location.href) {
+      if (unlockingAudioRef.current || (unlockSrcRef.current && audio.src === unlockSrcRef.current)) {
         return;
       }
-      if (audio.error && audio.error.code === MediaError.MEDIA_ERR_ABORTED) {
-        return;
-      }
-      console.error("Audio playback error:", audio.error);
-      setIsPlaying(false);
-      setIsLoadingStream(false);
-      setErrorMessage("Koneksi audio terputus atau gagal dimuat.");
+      // Abaikan src kosong / error karena dibatalkan (mis. ganti lagu cepat)
+      if (!audio.getAttribute("src")) return;
+      if (audio.error && audio.error.code === MediaError.MEDIA_ERR_ABORTED) return;
+      handleAudioErrorRef.current();
     };
+
+    // iOS only allows audio.play() during a user gesture. Unlock this persistent
+    // <audio> element with a tiny silent clip on the first touch, so the later
+    // play() call (after the async stream lookup) is allowed too.
+    const SILENT_WAV =
+      "data:audio/wav;base64,UklGRmQBAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
+    let iosUnlocked = false;
+    const finishUnlock = (a: HTMLAudioElement) => {
+      if (unlockSrcRef.current && a.src === unlockSrcRef.current) {
+        a.pause();
+        a.removeAttribute("src");
+        a.load();
+      }
+      unlockSrcRef.current = null;
+      unlockingAudioRef.current = false;
+    };
+    const unlockIosAudio = () => {
+      if (!IS_IOS || iosUnlocked) return;
+      const a = audioRef.current;
+      if (!a) return;
+      if (a.src && a.src !== unlockSrcRef.current) {
+        // Real track already loaded → playback was already allowed.
+        iosUnlocked = true;
+        return;
+      }
+      iosUnlocked = true;
+      unlockingAudioRef.current = true;
+      try {
+        a.src = SILENT_WAV;
+        unlockSrcRef.current = a.src;
+        const p = a.play();
+        if (p && typeof p.then === "function") {
+          p.then(
+            () => finishUnlock(a),
+            () => {
+              unlockSrcRef.current = null;
+              unlockingAudioRef.current = false;
+              iosUnlocked = false;
+              if (!a.src || a.src === window.location.href) {
+                a.removeAttribute("src");
+              }
+            }
+          );
+        } else {
+          finishUnlock(a);
+        }
+      } catch {
+        unlockSrcRef.current = null;
+        unlockingAudioRef.current = false;
+        iosUnlocked = false;
+      }
+    };
+    if (IS_IOS) {
+      document.addEventListener("touchstart", unlockIosAudio, { capture: true, passive: true });
+      document.addEventListener("click", unlockIosAudio, { capture: true });
+    }
+
+    // Watchdog: kalau audio berhenti maju di tengah lagu (stream proxy putus / URL
+    // kedaluwarsa), picu pemuatan ulang stream otomatis dari posisi terakhir.
+    const watchdog = window.setInterval(() => {
+      const a = audioRef.current;
+      if (!a || a.paused || a.ended) return;
+      if (loadingStreamRef.current || recoveringRef.current || unlockingAudioRef.current) return;
+      if (a.readyState < 3 && performance.now() - lastProgressAtRef.current > 15000) {
+        lastProgressAtRef.current = performance.now();
+        handleAudioErrorRef.current();
+      }
+    }, 3000);
 
     // Load initial home songs
     loadHomeSongs();
 
     return () => {
+      window.clearInterval(watchdog);
+      if (skipTimerRef.current) {
+        window.clearTimeout(skipTimerRef.current);
+        skipTimerRef.current = null;
+      }
+      if (IS_IOS) {
+        document.removeEventListener("touchstart", unlockIosAudio, { capture: true });
+        document.removeEventListener("click", unlockIosAudio, { capture: true });
+      }
       audio.onerror = null;
       audio.onended = null;
       audio.ontimeupdate = null;
       audio.onloadedmetadata = null;
       audio.onplay = null;
+      audio.onplaying = null;
+      audio.onseeking = null;
       audio.onpause = null;
       audio.pause();
       audio.removeAttribute("src");
@@ -783,6 +894,172 @@ export default function App() {
     }
   };
 
+  const MAX_STREAM_RETRIES = 2;
+  const MAX_CONSECUTIVE_FAILURES = 2;
+
+  /**
+   * Ambil URL stream segar dari backend lalu mulai pemutaran.
+   * Mengembalikan status supaya pemanggil bisa memutuskan retry / auto-next.
+   */
+  const loadAndPlay = async (
+    song: Song,
+    opts?: { forceRefresh?: boolean; resumeAt?: number | null; silent?: boolean }
+  ): Promise<"ok" | "cancelled" | "blocked" | "failed"> => {
+    const audio = audioRef.current;
+    if (!audio) return "failed";
+    const reqId = ++playReqIdRef.current;
+    activeSongRef.current = song;
+    loadingStreamRef.current = true;
+    setIsLoadingStream(true);
+    if (!opts?.silent) setErrorMessage(null);
+
+    try {
+      let stream: StreamResult | null = null;
+      let lastErr: any = null;
+      const attempts = opts?.forceRefresh ? 2 : 1;
+      for (let i = 0; i < attempts; i++) {
+        try {
+          stream = await invoke<StreamResult>("get_stream_url", {
+            videoId: song.id,
+            forceRefresh: Boolean(opts?.forceRefresh) || i > 0,
+          });
+          break;
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      if (reqId !== playReqIdRef.current) return "cancelled";
+      if (!stream) {
+        const msg =
+          typeof lastErr === "string"
+            ? lastErr
+            : lastErr?.message || String(lastErr || "Stream tidak tersedia");
+        lastStreamErrorRef.current = msg;
+        console.error("Error getting stream URL:", lastErr);
+        return "failed";
+      }
+
+      setCurrentStream(stream);
+      unlockSrcRef.current = null;
+      unlockingAudioRef.current = false;
+      audio.src = stream.audio_url;
+
+      const resumeAt = opts?.resumeAt;
+      if (resumeAt && resumeAt > 0.5) {
+        const seekOnce = () => {
+          try {
+            if (!isFinite(audio.duration) || resumeAt < audio.duration - 1) {
+              audio.currentTime = resumeAt;
+              lastProgressTimeRef.current = resumeAt;
+            }
+          } catch {
+            // Abaikan kalau metadata belum siap
+          }
+        };
+        audio.addEventListener("loadedmetadata", seekOnce, { once: true });
+      }
+
+      try {
+        const p = audio.play();
+        if (p && typeof p.then === "function") {
+          await p;
+        }
+      } catch (playErr: any) {
+        if (reqId !== playReqIdRef.current) return "cancelled";
+        if (playErr?.name === "NotAllowedError") {
+          setIsPlaying(false);
+          setErrorMessage("Pemutaran diblokir sistem. Ketuk tombol putar untuk melanjutkan.");
+          return "blocked";
+        }
+        if (playErr?.name === "AbortError") return "cancelled";
+        lastStreamErrorRef.current = playErr?.message || String(playErr || "Gagal memutar audio");
+        console.error("Audio play error:", playErr);
+        return "failed";
+      }
+      if (reqId !== playReqIdRef.current) return "cancelled";
+
+      consecutiveFailuresRef.current = 0;
+      lastProgressAtRef.current = performance.now();
+      lastProgressTimeRef.current = audio.currentTime || 0;
+      setIsPlaying(true);
+
+      const targetMode = playerModeRef.current;
+      if (stream.video_url && targetMode === "video") {
+        if (videoRef.current) {
+          videoRef.current.src = stream.video_url;
+          videoRef.current.currentTime = 0;
+          videoRef.current.play().catch(() => {});
+        }
+        if (miniVideoRef.current) {
+          miniVideoRef.current.src = stream.video_url;
+          miniVideoRef.current.currentTime = 0;
+          miniVideoRef.current.play().catch(() => {});
+        }
+      }
+      return "ok";
+    } finally {
+      if (reqId === playReqIdRef.current) {
+        loadingStreamRef.current = false;
+        setIsLoadingStream(false);
+      }
+    }
+  };
+
+  /**
+   * Dipanggil saat stream gagal dimuat / putus di tengah lagu / macet (watchdog):
+   * ambil URL segar (bypass cache) dan lanjutkan dari posisi terakhir. Kalau tetap
+   * gagal setelah beberapa percobaan, lompat otomatis ke lagu berikutnya.
+   */
+  const handlePlaybackFailure = async () => {
+    const audio = audioRef.current;
+    const song = activeSongRef.current || currentSongRef.current;
+    if (!audio || !song || recoveringRef.current) return;
+    if (skipTimerRef.current) {
+      window.clearTimeout(skipTimerRef.current);
+      skipTimerRef.current = null;
+    }
+    recoveringRef.current = true;
+    try {
+      const resumeAt = audio.currentTime > 1 ? audio.currentTime : null;
+      for (let attempt = 1; attempt <= MAX_STREAM_RETRIES; attempt++) {
+        if (activeSongRef.current?.id !== song.id) return;
+        console.warn(
+          `[playback] retry ${attempt}/${MAX_STREAM_RETRIES} untuk ${song.id}`,
+          lastStreamErrorRef.current
+        );
+        const res = await loadAndPlay(song, { forceRefresh: true, resumeAt, silent: true });
+        if (res === "ok") {
+          setErrorMessage(null);
+          return;
+        }
+        if (res === "cancelled" || res === "blocked") return;
+        if (activeSongRef.current?.id !== song.id) return;
+      }
+
+      // Semua percobaan gagal.
+      setIsPlaying(false);
+      consecutiveFailuresRef.current += 1;
+      const failures = consecutiveFailuresRef.current;
+      const reason = lastStreamErrorRef.current;
+      const hasNextOption = queueRef.current.length > 1 || (isAutoplayEnabled && !!seedSong);
+      if (hasNextOption && failures <= MAX_CONSECUTIVE_FAILURES) {
+        setErrorMessage(`Gagal memutar "${song.title}". Mencoba lagu berikutnya…`);
+        skipTimerRef.current = window.setTimeout(() => {
+          skipTimerRef.current = null;
+          if (activeSongRef.current?.id === song.id) {
+            handleNextRef.current();
+          }
+        }, 1500);
+      } else {
+        setErrorMessage(
+          `Gagal memutar "${song.title}".${reason ? ` ${reason}` : " Periksa koneksi internet lalu coba lagi."}`
+        );
+      }
+    } finally {
+      recoveringRef.current = false;
+    }
+  };
+
   const playSong = async (
     song: Song,
     newQueue?: Song[],
@@ -795,8 +1072,15 @@ export default function App() {
       return;
     }
 
+    activeSongRef.current = song;
+    if (skipTimerRef.current) {
+      window.clearTimeout(skipTimerRef.current);
+      skipTimerRef.current = null;
+    }
+
     if (initialMode) {
       setPlayerMode(initialMode);
+      playerModeRef.current = initialMode;
       if (initialMode === "video") {
         setIsExpandedPlayerOpen(true);
       }
@@ -838,40 +1122,15 @@ export default function App() {
       }
     }
 
-    setIsLoadingStream(true);
     setIsPlaying(false);
-    setErrorMessage(null);
-
-    try {
-      const stream: StreamResult = await invoke("get_stream_url", { videoId: song.id });
-      setCurrentStream(stream);
-      audioRef.current.src = stream.audio_url;
-      await audioRef.current.play();
-      setIsPlaying(true);
-
-      const targetMode = initialMode || playerMode;
-      if (stream.video_url && targetMode === "video") {
-        if (videoRef.current) {
-          videoRef.current.src = stream.video_url;
-          videoRef.current.currentTime = 0;
-          videoRef.current.play().catch(() => {});
-        }
-        if (miniVideoRef.current) {
-          miniVideoRef.current.src = stream.video_url;
-          miniVideoRef.current.currentTime = 0;
-          miniVideoRef.current.play().catch(() => {});
-        }
-      }
-    } catch (err: any) {
-      if (err?.name === "AbortError") {
-        return;
-      }
-      console.error("Error getting stream URL:", err);
-      setErrorMessage(`Gagal memutar lagu: ${err?.message || err}`);
-      setIsPlaying(false);
-    } finally {
-      setIsLoadingStream(false);
+    const res = await loadAndPlay(song);
+    if (res === "failed") {
+      void handlePlaybackFailure();
     }
+  };
+
+  handleAudioErrorRef.current = () => {
+    void handlePlaybackFailure();
   };
 
   const togglePlay = () => {
@@ -883,7 +1142,17 @@ export default function App() {
       setIsPlaying(false);
     } else {
       if (audioRef.current.src) {
-        audioRef.current.play();
+        lastProgressAtRef.current = performance.now();
+        const p = audioRef.current.play();
+        if (p && typeof p.then === "function") {
+          p.catch((err: any) => {
+            if (err?.name === "NotAllowedError") {
+              setIsPlaying(false);
+              setErrorMessage("Ketuk tombol putar untuk memulai pemutaran.");
+            }
+            // Error media lain ditangani oleh audio.onerror (retry otomatis)
+          });
+        }
         if (playerMode === "video") {
           videoRef.current?.play().catch(() => {});
           miniVideoRef.current?.play().catch(() => {});
@@ -932,7 +1201,9 @@ export default function App() {
 
     if (repeatMode === "one" && audioRef.current) {
       audioRef.current.currentTime = 0;
-      audioRef.current.play();
+      lastProgressAtRef.current = performance.now();
+      const p = audioRef.current.play();
+      if (p && typeof p.catch === "function") p.catch(() => {});
       return;
     }
 

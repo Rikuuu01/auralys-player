@@ -19,7 +19,13 @@ async fn search_music(query: String) -> Result<Vec<Song>, String> {
 }
 
 #[tauri::command]
-async fn get_stream_url(video_id: String) -> Result<StreamResult, String> {
+async fn get_stream_url(video_id: String, force_refresh: Option<bool>) -> Result<StreamResult, String> {
+    if force_refresh.unwrap_or(false) {
+        proxy::evict_cache(&video_id);
+    }
+    // Resolve (and cache) the stream now so that failures are reported to the UI
+    // immediately, and the proxy request that follows is served from cache.
+    proxy::get_audio_stream(&video_id).await?;
     let port = proxy::get_proxy_port();
     let audio_url = format!("http://127.0.0.1:{}/stream?v={}&type=audio", port, video_id);
     let video_url = format!("http://127.0.0.1:{}/stream?v={}&type=video", port, video_id);

@@ -1,13 +1,28 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::Mutex;
-use std::time::Instant;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::innertube::{self, StreamInfo, TrackStreams, USER_AGENT_VISIONOS};
 
 static PROXY_PORT: AtomicU16 = AtomicU16::new(0);
+
+/// Client HTTP bersama untuk upstream googlevideo. Penting: JANGAN pakai `.timeout()`
+/// total di sini — itu memotong streaming lagu setelah beberapa detik. Pakai
+/// connect_timeout + read_timeout (reset tiap chunk berhasil dibaca).
+fn upstream_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(30))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
 
 #[derive(Clone)]
 struct CachedStream {
@@ -299,51 +314,79 @@ async fn handle_client(mut socket: TcpStream) {
 
     let range_to_send = range_header_val.unwrap_or_else(|| "bytes=0-".to_string());
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    let mut upstream_resp: Option<reqwest::Response> = None;
+    let mut last_error: Option<String> = None;
 
-    let send_upstream = |url: &str| {
-        let mut req = if method == "HEAD" {
-            client.head(url)
+    // Coba URL dari cache dulu; kalau upstream error (token kedaluwarsa / 403 / 5xx)
+    // atau gagal konek, buang cache, ambil URL segar, lalu coba sekali lagi.
+    for attempt in 0..2 {
+        let info_result: Result<StreamInfo, String> = if attempt == 0 {
+            Ok(stream_info.clone())
         } else {
-            client.get(url)
+            evict_cache(video_id);
+            if stream_type == "video" {
+                get_video_stream(video_id).await
+            } else {
+                get_audio_stream(video_id).await
+            }
+        };
+
+        let info = match info_result {
+            Ok(i) => i,
+            Err(e) => {
+                last_error = Some(e);
+                continue;
+            }
+        };
+
+        let client = upstream_client();
+        let mut req = if method == "HEAD" {
+            client.head(&info.url)
+        } else {
+            client.get(&info.url)
+        };
+        let user_agent = if info.user_agent.is_empty() {
+            USER_AGENT_VISIONOS
+        } else {
+            info.user_agent.as_str()
         };
         req = req
-            .header("User-Agent", USER_AGENT_VISIONOS)
+            .header("User-Agent", user_agent)
             .header("Range", &range_to_send);
-        req
-    };
 
-    let mut upstream_resp = match send_upstream(&stream_info.url).send().await {
-        Ok(resp) => resp,
-        Err(e) => {
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                if status.is_success() {
+                    upstream_resp = Some(resp);
+                    break;
+                }
+                last_error = Some(format!("upstream HTTP {}", status.as_u16()));
+                // Percobaan kedua tetap error → teruskan respons error ke browser.
+                if attempt == 1 {
+                    upstream_resp = Some(resp);
+                    break;
+                }
+            }
+            Err(e) => {
+                last_error = Some(format!("upstream error: {}", e));
+            }
+        }
+    }
+
+    let upstream_resp = match upstream_resp {
+        Some(r) => r,
+        None => {
+            let msg = last_error.unwrap_or_else(|| "Stream tidak tersedia".to_string());
             let resp = format!(
-                "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
-                e
+                "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                msg.len(),
+                msg
             );
             let _ = socket.write_all(resp.as_bytes()).await;
             return;
         }
     };
-
-    // If upstream returns 403 or 410 (expired URL token), evict cache and retry once
-    if upstream_resp.status().is_client_error() {
-        evict_cache(video_id);
-        let fresh_info = if stream_type == "video" {
-            get_video_stream(video_id).await.ok()
-        } else {
-            get_audio_stream(video_id).await.ok()
-        };
-        if let Some(fresh) = fresh_info {
-            if let Ok(retry_resp) = send_upstream(&fresh.url).send().await {
-                if retry_resp.status().is_success() || retry_resp.status().as_u16() == 206 {
-                    upstream_resp = retry_resp;
-                }
-            }
-        }
-    }
 
     let status = upstream_resp.status();
     let status_code = status.as_u16();
@@ -372,17 +415,24 @@ async fn handle_client(mut socket: TcpStream) {
         Accept-Ranges: bytes\r\n\
         Access-Control-Allow-Origin: *\r\n\
         Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n\
-        Access-Control-Allow-Headers: Range, Content-Type, Accept\r\n",
+        Access-Control-Allow-Headers: Range, Content-Type, Accept\r\n\
+        Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n",
         status_code, status_reason, content_type
     );
 
+    let has_content_length = content_length.is_some();
     if let Some(cl) = content_length {
         response_headers.push_str(&format!("Content-Length: {}\r\n", cl));
     }
     if let Some(cr) = content_range {
         response_headers.push_str(&format!("Content-Range: {}\r\n", cr));
     }
-    response_headers.push_str("Connection: keep-alive\r\n\r\n");
+    // Tanpa Content-Length, akhir body ditandai dengan menutup koneksi.
+    if has_content_length {
+        response_headers.push_str("Connection: keep-alive\r\n\r\n");
+    } else {
+        response_headers.push_str("Connection: close\r\n\r\n");
+    }
 
     if socket.write_all(response_headers.as_bytes()).await.is_err() {
         return;
@@ -394,10 +444,20 @@ async fn handle_client(mut socket: TcpStream) {
 
     // Stream the body chunks from upstream to client
     let mut stream = upstream_resp;
-    while let Ok(Some(chunk)) = stream.chunk().await {
-        if socket.write_all(&chunk).await.is_err() {
-            // Client closed connection (e.g. user seeked or changed track)
-            break;
+    loop {
+        match stream.chunk().await {
+            Ok(Some(chunk)) => {
+                if socket.write_all(&chunk).await.is_err() {
+                    // Client closed connection (e.g. user seeked or changed track)
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                log::warn!("Upstream body error for {}: {}", video_id, e);
+                break;
+            }
         }
     }
+    let _ = socket.shutdown().await;
 }

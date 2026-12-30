@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -16,6 +17,9 @@ pub struct StreamInfo {
     pub mime_type: String,
     pub bitrate: u64,
     pub content_length: u64,
+    /// User-Agent milik client InnerTube yang menghasilkan URL ini (harus dipakai saat fetch ke googlevideo).
+    #[serde(default)]
+    pub user_agent: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -63,7 +67,7 @@ fn set_cached_visitor_id(id: String) {
 
 pub async fn fetch_fresh_visitor_id() -> Option<String> {
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(4))
+        .timeout(std::time::Duration::from_secs(6))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
 
@@ -376,100 +380,196 @@ pub async fn find_music_video_id(query: &str) -> Option<String> {
     None
 }
 
-pub async fn fetch_player_json(video_id: &str) -> Result<serde_json::Value, String> {
-    let mut visitor_id = get_cached_visitor_id();
-    if visitor_id.is_none() {
-        visitor_id = fetch_fresh_visitor_id().await;
-    }
+/// Client InnerTube yang dipakai untuk mengambil stream. Kalau satu client
+/// sedang ditolak YouTube (LOGIN_REQUIRED / UNPLAYABLE / format tanpa URL),
+/// client berikutnya dicoba otomatis.
+struct PlayerClient {
+    name: &'static str,
+    user_agent: &'static str,
+    context: fn() -> serde_json::Value,
+}
 
+/// Index client terakhir yang berhasil, supaya request berikutnya langsung
+/// mencoba client yang sedang "sehat" lebih dulu.
+static LAST_GOOD_PLAYER_CLIENT: AtomicUsize = AtomicUsize::new(0);
+
+fn player_clients() -> [PlayerClient; 3] {
+    [
+        PlayerClient {
+            name: "VISIONOS",
+            user_agent: USER_AGENT_VISIONOS,
+            context: || {
+                serde_json::json!({
+                    "clientName": "VISIONOS",
+                    "clientVersion": "1.02",
+                    "deviceMake": "Apple",
+                    "deviceModel": "RealityDevice17,1",
+                    "osName": "visionOS",
+                    "osVersion": "26.5.23O471",
+                    "hl": "en",
+                    "gl": "US"
+                })
+            },
+        },
+        PlayerClient {
+            name: "ANDROID_VR",
+            user_agent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            context: || {
+                serde_json::json!({
+                    "clientName": "ANDROID_VR",
+                    "clientVersion": "1.65.10",
+                    "deviceMake": "Oculus",
+                    "deviceModel": "Quest 3",
+                    "androidSdkVersion": 32,
+                    "osName": "Android",
+                    "osVersion": "12L",
+                    "hl": "en",
+                    "gl": "US"
+                })
+            },
+        },
+        PlayerClient {
+            name: "IOS",
+            user_agent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            context: || {
+                serde_json::json!({
+                    "clientName": "IOS",
+                    "clientVersion": "20.10.4",
+                    "deviceMake": "Apple",
+                    "deviceModel": "iPhone16,2",
+                    "osName": "iPhone",
+                    "osVersion": "18.3.2.22D82",
+                    "hl": "en",
+                    "gl": "US"
+                })
+            },
+        },
+    ]
+}
+
+async fn request_player_json(
+    client: &reqwest::Client,
+    video_id: &str,
+    visitor: Option<&str>,
+    spec: &PlayerClient,
+) -> Result<serde_json::Value, String> {
+    let mut client_ctx = (spec.context)();
+    if let Some(v) = visitor {
+        client_ctx["visitorData"] = serde_json::json!(v);
+    }
+    let body = serde_json::json!({
+        "context": { "client": client_ctx },
+        "videoId": video_id,
+        "contentCheckOk": true,
+        "racyCheckOk": true
+    });
+    let mut req = client
+        .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+        .header("Content-Type", "application/json")
+        .header("User-Agent", spec.user_agent)
+        .json(&body);
+    if let Some(v) = visitor {
+        req = req.header("X-Goog-Visitor-Id", v);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("network error: {}", e))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("HTTP {}", status.as_u16()));
+    }
+    resp.json::<serde_json::Value>()
+        .await
+        .map_err(|e| format!("JSON parse error: {}", e))
+}
+
+/// Ambil player JSON dari YouTube dengan fallback multi-client + refresh visitor id.
+/// Mengembalikan JSON beserta User-Agent client yang berhasil (dibutuhkan proxy).
+pub async fn fetch_player_json(video_id: &str) -> Result<(serde_json::Value, String), String> {
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(6))
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(8))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
 
-    let make_request = |vid: Option<&str>| {
-        let mut client_ctx = serde_json::json!({
-            "clientName": "VISIONOS",
-            "clientVersion": "1.02",
-            "deviceMake": "Apple",
-            "deviceModel": "RealityDevice17,1",
-            "osName": "visionOS",
-            "osVersion": "26.5.23O471",
-            "hl": "en",
-            "gl": "US"
-        });
-        if let Some(v) = vid {
-            client_ctx["visitorData"] = serde_json::json!(v);
-        }
-        let body = serde_json::json!({
-            "context": {
-                "client": client_ctx
-            },
-            "videoId": video_id
-        });
-        let mut req = client
-            .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
-            .header("Content-Type", "application/json")
-            .header("User-Agent", USER_AGENT_VISIONOS)
-            .json(&body);
-        if let Some(v) = vid {
-            req = req.header("X-Goog-Visitor-Id", v);
-        }
-        req
+    let clients = player_clients();
+    let mut visitor = match get_cached_visitor_id() {
+        Some(v) => Some(v),
+        None => fetch_fresh_visitor_id().await,
     };
 
-    let resp = make_request(visitor_id.as_deref())
-        .send()
-        .await
-        .map_err(|e| format!("Player network error: {}", e))?;
+    let mut unique_errors: Vec<String> = Vec::new();
+    let mut seen_errors = std::collections::HashSet::new();
+    let push_error = |msg: String, unique_errors: &mut Vec<String>, seen_errors: &mut std::collections::HashSet<String>| {
+        if seen_errors.insert(msg.clone()) {
+            unique_errors.push(msg);
+        }
+    };
 
-    let mut json: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Player JSON parse error: {}", e))?;
+    // Pass 0: pakai visitor id yang ada. Pass 1: paksa visitor id baru lalu ulangi semua client.
+    for pass in 0..2 {
+        if pass == 1 {
+            match fetch_fresh_visitor_id().await {
+                Some(fresh) => visitor = Some(fresh),
+                None => break,
+            }
+        }
 
-    let initial_status = json
-        .pointer("/playabilityStatus/status")
-        .and_then(|v| v.as_str())
-        .unwrap_or("UNKNOWN")
-        .to_string();
-
-    // If status is not OK (e.g. LOGIN_REQUIRED), fetch fresh visitorData and retry once!
-    if initial_status != "OK" {
-        if let Some(fresh_vid) = fetch_fresh_visitor_id().await {
-            if let Ok(retry_resp) = make_request(Some(&fresh_vid)).send().await {
-                if let Ok(retry_json) = retry_resp.json::<serde_json::Value>().await {
-                    let retry_status = retry_json
+        let mut transient_or_auth_failure = false;
+        let start = LAST_GOOD_PLAYER_CLIENT.load(Ordering::Relaxed) % clients.len();
+        for step in 0..clients.len() {
+            let idx = (start + step) % clients.len();
+            let spec = &clients[idx];
+            match request_player_json(&client, video_id, visitor.as_deref(), spec).await {
+                Ok(json) => {
+                    let status = json
                         .pointer("/playabilityStatus/status")
                         .and_then(|v| v.as_str())
                         .unwrap_or("UNKNOWN");
-                    if retry_status == "OK" {
-                        return Ok(retry_json);
+                    let ua = spec.user_agent.to_string();
+                    if status == "OK" && parse_stream_formats(&json, &ua).is_ok() {
+                        LAST_GOOD_PLAYER_CLIENT.store(idx, Ordering::Relaxed);
+                        return Ok((json, ua));
                     }
-                    json = retry_json;
+                    let reason = json
+                        .pointer("/playabilityStatus/reason")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if status == "LOGIN_REQUIRED" || status == "UNKNOWN" || status == "ERROR" {
+                        transient_or_auth_failure = true;
+                    }
+                    let msg = if reason.is_empty() {
+                        format!("{}: {}", spec.name, status)
+                    } else {
+                        format!("{}: {} ({})", spec.name, status, reason)
+                    };
+                    push_error(msg, &mut unique_errors, &mut seen_errors);
+                }
+                Err(e) => {
+                    transient_or_auth_failure = true;
+                    push_error(
+                        format!("{}: {}", spec.name, e),
+                        &mut unique_errors,
+                        &mut seen_errors,
+                    );
                 }
             }
         }
+        if !transient_or_auth_failure {
+            break;
+        }
     }
 
-    let final_status = json
-        .pointer("/playabilityStatus/status")
-        .and_then(|v| v.as_str())
-        .unwrap_or("UNKNOWN");
-
-    if final_status != "OK" {
-        let reason = json
-            .pointer("/playabilityStatus/reason")
-            .and_then(|v| v.as_str())
-            .unwrap_or(final_status);
-        return Err(format!("Status pemutaran: {} ({})", final_status, reason));
-    }
-
-    Ok(json)
+    Err(format!(
+        "Tidak bisa memutar lagu dari YouTube [{}]",
+        unique_errors.join("; ")
+    ))
 }
 
 pub fn parse_stream_formats(
     json: &serde_json::Value,
+    user_agent: &str,
 ) -> Result<(StreamInfo, Option<StreamInfo>, String, String, bool), String> {
     let empty_vec = Vec::new();
     let adaptive = json
@@ -484,7 +584,7 @@ pub fn parse_stream_formats(
 
     let all_formats = [adaptive.as_slice(), progressive.as_slice()].concat();
 
-    let mut selected_audio: Option<StreamInfo> = None;
+    let mut selected_audio: Option<(StreamInfo, i32)> = None;
     let mut best_video: Option<(StreamInfo, u64)> = None;
 
     for f in all_formats {
@@ -508,16 +608,31 @@ pub fn parse_stream_formats(
             mime_type: mime.to_string(),
             bitrate,
             content_length,
+            user_agent: user_agent.to_string(),
         };
 
         if mime.starts_with("audio/") || mime.contains("codecs=\"mp4a") {
-            // Prioritize itag 140 (AAC 128k MP4) or itag 251 (Opus 160k WebM)
-            if itag == 140 {
-                selected_audio = Some(info);
-            } else if itag == 251 && selected_audio.as_ref().map_or(true, |a| a.itag != 140) {
-                selected_audio = Some(info);
-            } else if selected_audio.is_none() {
-                selected_audio = Some(info);
+            // AAC (itag 140/139) paling kompatibel di iOS, Android, dan desktop;
+            // Opus (251) jadi cadangan. URL dengan parameter `n=` di-throttle YouTube,
+            // dan audio track non-default biasanya dub bahasa lain.
+            let mut score: i32 = match itag {
+                140 => 100,
+                251 => 80,
+                139 => 60,
+                250 => 40,
+                249 => 30,
+                _ => 10,
+            };
+            if url.contains("&n=") || url.contains("?n=") {
+                score -= 70;
+            }
+            if let Some(audio_track) = f.get("audioTrack") {
+                if audio_track.get("audioIsDefault").and_then(|v| v.as_bool()) == Some(false) {
+                    score -= 50;
+                }
+            }
+            if selected_audio.as_ref().map_or(true, |(_, s)| score > *s) {
+                selected_audio = Some((info, score));
             }
         } else if mime.starts_with("video/mp4") || mime.starts_with("video/webm") {
             let score = score_video_format(itag, height, bitrate);
@@ -527,7 +642,7 @@ pub fn parse_stream_formats(
         }
     }
 
-    let audio = selected_audio.ok_or_else(|| "Tidak ditemukan stream audio langsung".to_string())?;
+    let (audio, _) = selected_audio.ok_or_else(|| "Tidak ditemukan stream audio langsung".to_string())?;
     let direct_video = best_video.map(|(v, _)| v);
 
     let title = json
@@ -554,12 +669,12 @@ pub fn parse_stream_formats(
 pub async fn get_audio_stream_data(
     video_id: &str,
 ) -> Result<(StreamInfo, Option<StreamInfo>, String, String, bool), String> {
-    let json = fetch_player_json(video_id).await?;
-    parse_stream_formats(&json)
+    let (json, user_agent) = fetch_player_json(video_id).await?;
+    parse_stream_formats(&json, &user_agent)
 }
 
 pub async fn fetch_video_format(video_id: &str) -> Option<StreamInfo> {
-    let json = fetch_player_json(video_id).await.ok()?;
+    let (json, user_agent) = fetch_player_json(video_id).await.ok()?;
     let empty_vec = Vec::new();
     let adaptive = json
         .pointer("/streamingData/adaptiveFormats")
@@ -595,6 +710,7 @@ pub async fn fetch_video_format(video_id: &str) -> Option<StreamInfo> {
             mime_type: mime.to_string(),
             bitrate,
             content_length,
+            user_agent: user_agent.clone(),
         };
 
         if mime.starts_with("video/mp4") || mime.starts_with("video/webm") {
