@@ -101,6 +101,23 @@ Kalau nanti mau lebih praktis (TestFlight, tidak expired tiap 7 hari, bisa dibag
 - **Nama di home screen**: ubah `CFBundleDisplayName` di `src-tauri/Info.ios.plist` (sekarang `Auralys`).
 - **Ikon**: ganti `src-tauri/icons/icon.png`. File saat ini 512×512; idealnya ganti dengan PNG **1024×1024** (kuadrat, tanpa transparansi) supaya ikon iOS tajam. `scripts/ios-patch.mjs` akan meng-generate ulang semua ukuran AppIcon dari file itu saat build (memakai `sips` di macOS).
 - **Bundle ID**: `com.kuri.music` di `src-tauri/tauri.conf.json` (`identifier`). Boleh diganti, tapi bebas saja untuk sideload.
+- **Nama di dalam aplikasi**: teks `Kuri Music` ada di `src/App.tsx` (kelas `brand-name`) dan `<title>` di `index.html`. Di layar HP wordmark ini disembunyikan (hanya ikon), jadi yang terlihat di iPhone adalah nama dari `CFBundleDisplayName` (`Auralys`).
+
+---
+
+## Tampilan iOS (yang sudah dirapikan)
+
+Layout HP (lebar ≤ 820px) sekarang punya tampilan sendiri, desktop tidak berubah:
+
+- **Safe area**: padding atas/bawah mengikuti notch/Dynamic Island dan home indicator (`env(safe-area-inset-*)`), termasuk di sidebar, player bar, expanded player, lirik, dan antrean. Status bar dipaksa terang (`UIStatusBarStyleLightContent`) dan seluruh UI gelap (`UIUserInterfaceStyle: Dark`, termasuk keyboard).
+- **Navigasi**: sidebar 240px berubah menjadi tab bar atas (ikon + Beranda / Pencarian / Antrean); header hanya berisi kotak pencarian (font 16px agar iOS tidak auto-zoom saat mengetik).
+- **Daftar lagu**: grid 2 kolom dengan badge play selalu terlihat (karena tidak ada hover di layar sentuh), baris lagu dengan area sentuh lebih besar.
+- **Mini player bawah**: tinggi 64px + safe area, berisi artwork, judul/artis, tombol prev/play/next, dan garis progres tipis di tepi atas. Seekbar, shuffle/repeat/autoplay, volume, dan tombol antrean/lirik pindah ke expanded player (volume memang diatur tombol fisik iPhone).
+- **Expanded player**: top bar 2 baris (Tutup + Lagu/Video + Favorit, lalu tab Pemutar / Lirik / Antrean), artwork menyesuaikan tinggi layar, kontrol utama tetap muat dalam satu baris, dan bisa di-scroll bila layar sangat pendek.
+- **Lirik**: header lagu ringkas (artwork kecil + judul + prev/play/next + seekbar), bar pemilih provider bisa digeser horizontal, ukuran lirik disesuaikan.
+- **Sentuhan**: efek hover yang "nyangkut" di iOS dinonaktifkan (`@media (hover: none)`), diganti feedback `:active`; slider punya area sentuh lebih tinggi; teks tidak bisa diseleksi, tap-highlight dihilangkan.
+
+> Catatan: perubahan visual ada di `src/App.css` (blok `@media (max-width: 820px)` dan `@media (hover: none)` di bagian paling bawah), `src/index.css`, `src/App.tsx`, dan `src-tauri/Info.ios.plist`. Setelah mengubah tampilan, push ke GitHub lalu jalankan ulang workflow untuk mendapat IPA baru.
 
 ---
 
@@ -111,7 +128,7 @@ Kalau nanti mau lebih praktis (TestFlight, tidak expired tiap 7 hari, bisa dibag
 2. **Kontrol lock screen** memakai Media Session API (`navigator.mediaSession`). Dukungan di WKWebView bervariasi antar versi iOS; di Safari biasa berfungsi penuh.
 3. **Volume**: tombol volume fisik iPhone yang mengatur volume (iOS mengabaikan `audio.volume`), slider volume disembunyikan di iOS.
 4. **Autoplay lagu berikutnya** setelah lagu selesai butuh `audio.play()` tanpa gesture. Karena pemutaran pertama dipicu tap user, biasanya lanjut; kalau iOS memblokir, perlu penyesuaian.
-5. **Tampilan**: layout masih desktop-first (ada beberapa media query). Di layar iPhone sempit mungkin berantakan; perlu polish CSS mobile (safe-area, ukuran tombol, dll.). Tambahkan `viewport-fit=cover` sudah dilakukan.
+5. **Tampilan**: layout HP sudah dirapikan (lihat bagian "Tampilan iOS" di atas) dan dites di viewport 375×667 & 390×844, tapi tetap perlu dicek di iPhone fisik — terutama orientasi landscape (iPhone Pro Max landscape masih memakai layout desktop) dan video mode.
 6. **App Store**: aplikasi yang mengekstrak stream YouTube Music kemungkinan besar **ditolak App Store** (kebijakan hak cipta/ToS YouTube). Jalur sideload / TestFlight internal adalah cara realistis untuk pemakaian pribadi. Gunakan hanya untuk penggunaan pribadi.
 7. **Video mode** memutar video lewat proxy lokal yang sama; di iOS perilakunya belum dites dan kemungkinan perlu penyesuaian (inline playback/fullscreen).
 

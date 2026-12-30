@@ -12,6 +12,16 @@
     <string>audio</string>
   </array>
 
+  <!-- Dark app: force dark UIKit appearance (keyboard, sheets, scroll indicators) -->
+  <key>UIUserInterfaceStyle</key>
+  <string>Dark</string>
+
+  <!-- Light (white) status bar text over our dark background -->
+  <key>UIViewControllerBasedStatusBarAppearance</key>
+  <false/>
+  <key>UIStatusBarStyle</key>
+  <string>UIStatusBarStyleLightContent</string>
+
   <!-- The audio stream is served by the local Rust proxy on http://127.0.0.1:<port> -->
   <key>NSAppTransportSecurity</key>
   <dict>

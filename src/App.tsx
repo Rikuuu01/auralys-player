@@ -1107,6 +1107,11 @@ export default function App() {
               placeholder="Cari lagu, artis, atau album..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              enterKeyHint="search"
+              autoComplete="off"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
             />
             {isSearching && <Loader2 size={16} className="spinner" color="var(--accent)" />}
           </form>
@@ -1303,6 +1308,16 @@ export default function App() {
 
       {/* Bottom Media Player Bar */}
       <footer className="player-bar">
+        {/* Thin progress line shown on top of the mini player on phones */}
+        <div className="player-progress" aria-hidden="true">
+          <div
+            className="player-progress-fill"
+            style={{
+              width: `${duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0}%`,
+            }}
+          />
+        </div>
+
         {/* Left Track Info */}
         <div className="player-left">
           {currentSong ? (
