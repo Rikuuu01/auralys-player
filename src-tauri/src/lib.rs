@@ -45,6 +45,11 @@ async fn get_home_songs() -> Result<Vec<Song>, String> {
 }
 
 #[tauri::command]
+async fn get_home_feed() -> Result<innertube::HomeFeed, String> {
+    innertube::get_home_feed().await
+}
+
+#[tauri::command]
 async fn get_autoplay_queue(video_id: String) -> Result<Vec<Song>, String> {
     innertube::get_radio_queue(&video_id).await
 }
@@ -84,6 +89,7 @@ pub fn run() {
             search_music,
             get_stream_url,
             get_home_songs,
+            get_home_feed,
             get_autoplay_queue,
             get_lyrics
         ])

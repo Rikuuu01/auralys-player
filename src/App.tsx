@@ -370,24 +370,177 @@ function loadPlayStats(): Record<string, PlayStat> {
   }
 }
 
+// ===== Beranda ala YouTube Music: chart resmi + rak tematik + chip suasana =====
+interface HomeShelf {
+  id: string;
+  title: string;
+  subtitle: string;
+  songs: Song[];
+}
+
+interface HomeFeed {
+  trending: Song[];
+  trending_title: string;
+  shelves: HomeShelf[];
+}
+
+interface HomeChipQuery {
+  title: string;
+  subtitle: string;
+  query: string;
+}
+
+interface HomeChip {
+  id: string;
+  label: string;
+  queries: HomeChipQuery[];
+}
+
+const HOME_FEED_CACHE_KEY = "auralys_home_feed_v2";
+
+function buildHomeChips(year: number): HomeChip[] {
+  return [
+    {
+      id: "galau",
+      label: "Galau",
+      queries: [
+        { title: "Lagu Galau Populer", subtitle: "Teman setia saat hati sedang sendu", query: "Lagu Galau Indonesia Populer" },
+        { title: "Pop Balada Indonesia", subtitle: "Balada melankolis yang bikin hanyut", query: "Pop Balada Indonesia" },
+        { title: "Dangdut Galau", subtitle: "Ambyar tapi tetap asyik", query: "Dangdut Sedih Lebay" },
+      ],
+    },
+    {
+      id: "santai",
+      label: "Santai",
+      queries: [
+        { title: "Chill & Santai", subtitle: "Lagu santai untuk menemani harimu", query: "Lagu Santai Indonesia" },
+        { title: "Akustik Pilihan", subtitle: "Gitar akustik dan suasana hangat", query: "Akustik Indonesia Populer" },
+        { title: "Indie Indonesia", subtitle: "Karya indie lokal yang patut didengar", query: "Indie Indonesia Populer" },
+      ],
+    },
+    {
+      id: "semangat",
+      label: "Semangat",
+      queries: [
+        { title: "Lagu Semangat", subtitle: "Bangkit dan lanjutkan langkahmu", query: "Lagu Semangat Indonesia" },
+        { title: "Lagu Motivasi", subtitle: "Siraman semangat untuk hari yang panjang", query: "Lagu Motivasi" },
+      ],
+    },
+    {
+      id: "fokus",
+      label: "Fokus",
+      queries: [
+        { title: "Fokus & Belajar", subtitle: "Lofi dan instrumental untuk konsentrasi", query: "Lofi Fokus Belajar" },
+        { title: "Deep Work", subtitle: "Ambient tenang untuk bekerja", query: "Deep Work Music Focus" },
+      ],
+    },
+    {
+      id: "tidur",
+      label: "Tidur",
+      queries: [
+        { title: "Menjelang Tidur", subtitle: "Musik lembut untuk tidur nyenyak", query: "Musik Relaksasi Tidur" },
+        { title: "Tidur Nyenyak", subtitle: "Suara lembut penenang malam", query: "Musik Tidur Nyenyak" },
+        { title: "Sleep Piano", subtitle: "Piano tenang penenang malam", query: "Sleep Piano Music" },
+      ],
+    },
+    {
+      id: "pop",
+      label: "Pop",
+      queries: [
+        { title: "Pop Indonesia Terbaru", subtitle: "Pop lokal yang lagi ramai", query: `Pop Indonesia Terbaru ${year}` },
+        { title: "Pop Hits Global", subtitle: "Hit pop dunia", query: `Pop Hits ${year}` },
+      ],
+    },
+    {
+      id: "dangdut",
+      label: "Dangdut",
+      queries: [
+        { title: "Dangdut Terbaru", subtitle: "Dangdut pilihan yang lagi naik daun", query: `Dangdut Terbaru ${year}` },
+        { title: "Dangdut Koplo", subtitle: "Koplo untuk suasana ramai", query: "Dangdut Koplo Populer" },
+        { title: "Dangdut Galau", subtitle: "Ambyar tapi tetap asyik", query: "Dangdut Sedih Lebay" },
+      ],
+    },
+    {
+      id: "kpop",
+      label: "K-Pop",
+      queries: [
+        { title: "K-Pop Trending", subtitle: "K-pop yang sedang tren", query: `K-Pop Trending ${year}` },
+        { title: "K-Pop Hits", subtitle: "Hit K-pop sepanjang masa", query: "K-Pop Hits Terbaru" },
+      ],
+    },
+    {
+      id: "indo",
+      label: "Indo",
+      queries: [
+        { title: "Hits Indonesia", subtitle: "Lagu Indonesia terbaru", query: `Lagu Indonesia Terbaru ${year}` },
+        { title: "Populer Indonesia", subtitle: "Lagu yang paling banyak diputar", query: `Lagu Populer Indonesia ${year}` },
+        { title: "Indie Indonesia", subtitle: "Karya indie lokal yang patut didengar", query: "Indie Indonesia Populer" },
+      ],
+    },
+    {
+      id: "global",
+      label: "Global",
+      queries: [
+        { title: "Top Global Hits", subtitle: "Hit dunia yang sedang populer", query: "Top Hits Global" },
+        { title: "Viral TikTok", subtitle: "Lagu yang viral di media sosial", query: `Viral TikTok Songs ${year}` },
+        { title: "Global Top 50", subtitle: "Tangga lagu populer dunia", query: "Global Top 50 Songs" },
+      ],
+    },
+  ];
+}
+
+const HOME_CHIPS = buildHomeChips(new Date().getFullYear());
+
+function normalizeHomeSong(song: Song): Song {
+  return { ...song, thumbnail: getHdThumbnail(song.thumbnail) };
+}
+
+function loadCachedHomeFeed(): HomeFeed | null {
+  try {
+    const raw = localStorage.getItem(HOME_FEED_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const feed = parsed && parsed.feed ? parsed.feed : parsed;
+    if (!feed || !Array.isArray(feed.shelves)) return null;
+    const shelves: HomeShelf[] = feed.shelves
+      .filter((s: any) => s && typeof s.title === "string" && Array.isArray(s.songs))
+      .map((s: any) => ({
+        id: String(s.id || s.title),
+        title: String(s.title),
+        subtitle: typeof s.subtitle === "string" ? s.subtitle : "",
+        songs: s.songs
+          .filter((song: any) => song && typeof song.id === "string" && typeof song.title === "string")
+          .map(normalizeHomeSong),
+      }))
+      .filter((s: HomeShelf) => s.songs.length > 0);
+    const trending: Song[] = Array.isArray(feed.trending)
+      ? feed.trending
+          .filter((song: any) => song && typeof song.id === "string" && typeof song.title === "string")
+          .map(normalizeHomeSong)
+      : [];
+    if (trending.length === 0 && shelves.length === 0) return null;
+    return {
+      trending,
+      trending_title: typeof feed.trending_title === "string" ? feed.trending_title : "Trending di YouTube Music",
+      shelves,
+    };
+  } catch {
+    return null;
+  }
+}
+
+const EMPTY_HOME_FEED: HomeFeed = {
+  trending: [],
+  trending_title: "Trending di YouTube Music",
+  shelves: [],
+};
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabType>("home");
-  const [homeSongs, setHomeSongs] = useState<Song[]>(() => {
-    try {
-      const cached = localStorage.getItem("auralys_home_cache");
-      return cached ? JSON.parse(cached) : [];
-    } catch {
-      return [];
-    }
-  });
-  const [isLoadingHome, setIsLoadingHome] = useState<boolean>(() => {
-    try {
-      const cached = localStorage.getItem("auralys_home_cache");
-      return !cached || JSON.parse(cached).length === 0;
-    } catch {
-      return true;
-    }
-  });
+  const [homeFeed, setHomeFeed] = useState<HomeFeed>(() => loadCachedHomeFeed() ?? EMPTY_HOME_FEED);
+  const [isLoadingHome, setIsLoadingHome] = useState<boolean>(() => loadCachedHomeFeed() === null);
+  const [activeHomeChip, setActiveHomeChip] = useState<string>("all");
+  const [chipShelves, setChipShelves] = useState<Record<string, HomeShelf[]>>({});
   const [searchResults, setSearchResults] = useState<Song[]>([]);
   const [queue, setQueue] = useState<Song[]>([]);
   const [currentIndex, setCurrentIndex] = useState<number>(-1);
@@ -451,6 +604,7 @@ export default function App() {
   const skipTimerRef = useRef<number | null>(null);
   const handleAudioErrorRef = useRef<() => void>(() => {});
   const searchReqIdRef = useRef(0);
+  const chipRequestsRef = useRef<Set<string>>(new Set());
   // True selama pengguna menginginkan lagu berjalan (bukan sedang dijeda / gagal total).
   // Dipakai untuk memulihkan playback bila WebView menjeda audio tanpa diminta.
   const wantPlayingRef = useRef(false);
@@ -485,6 +639,19 @@ export default function App() {
     () => Object.values(playStats).reduce((sum, stat) => sum + stat.count, 0),
     [playStats]
   );
+  const homeSongs = useMemo<Song[]>(() => {
+    const seen = new Set<string>();
+    const out: Song[] = [];
+    const add = (song: Song) => {
+      if (!seen.has(song.id)) {
+        seen.add(song.id);
+        out.push(song);
+      }
+    };
+    homeFeed.trending.forEach(add);
+    homeFeed.shelves.forEach((shelf) => shelf.songs.forEach(add));
+    return out;
+  }, [homeFeed]);
   const favoriteSongs = useMemo(() => {
     if (favorites.size === 0) return [];
     const catalog = new Map<string, Song>();
@@ -820,8 +987,8 @@ export default function App() {
       }
     }, 3000);
 
-    // Load initial home songs
-    loadHomeSongs();
+    // Load initial home feed
+    loadHomeFeed();
 
     return () => {
       disposed = true;
@@ -1122,22 +1289,63 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [isLyricsActivating, lyricsActivationKey]);
 
-  const loadHomeSongs = async () => {
+  const loadHomeFeed = async () => {
     try {
       if (homeSongs.length === 0) {
         setIsLoadingHome(true);
       }
-      const rawSongs: Song[] = await invoke("get_home_songs");
-      if (rawSongs && rawSongs.length > 0) {
-        const songs = rawSongs.map((s) => ({ ...s, thumbnail: getHdThumbnail(s.thumbnail) }));
-        setHomeSongs(songs);
+      let nextFeed: HomeFeed | null = null;
+      try {
+        const raw = await invoke<HomeFeed | null>("get_home_feed");
+        if (raw && ((raw.trending && raw.trending.length > 0) || (raw.shelves && raw.shelves.length > 0))) {
+          nextFeed = {
+            trending: (raw.trending || []).map(normalizeHomeSong),
+            trending_title: raw.trending_title || "Trending di YouTube Music",
+            shelves: (raw.shelves || [])
+              .filter((shelf) => shelf && Array.isArray(shelf.songs) && shelf.songs.length > 0)
+              .map((shelf) => ({
+                id: String(shelf.id || shelf.title),
+                title: shelf.title,
+                subtitle: shelf.subtitle || "",
+                songs: shelf.songs.map(normalizeHomeSong),
+              })),
+          };
+        }
+      } catch (err) {
+        console.error("Error loading home feed:", err);
+      }
+      if (!nextFeed) {
+        // Fallback: command lama atau backend belum mendukung get_home_feed.
+        const rawSongs: Song[] = await invoke("get_home_songs");
+        if (rawSongs && rawSongs.length > 0) {
+          const songs = rawSongs.map(normalizeHomeSong);
+          nextFeed = {
+            trending: [],
+            trending_title: "Trending di YouTube Music",
+            shelves: [
+              {
+                id: "rec",
+                title: "Rekomendasi Untukmu",
+                subtitle: "Pilihan lagu dari YouTube Music, diperbarui berkala",
+                songs,
+              },
+            ],
+          };
+        }
+      }
+      if (nextFeed) {
+        setHomeFeed(nextFeed);
         try {
-          localStorage.setItem("auralys_home_cache", JSON.stringify(songs));
+          localStorage.setItem(
+            HOME_FEED_CACHE_KEY,
+            JSON.stringify({ fetchedAt: Date.now(), feed: nextFeed })
+          );
         } catch {
           // ignore localStorage quota
         }
-        if (queue.length === 0) {
-          setQueue(songs);
+        const flat = nextFeed.trending.concat(...nextFeed.shelves.map((shelf) => shelf.songs));
+        if (queueRef.current.length === 0 && flat.length > 0) {
+          setQueue(flat);
         }
       }
     } catch (err) {
@@ -1147,6 +1355,45 @@ export default function App() {
       }
     } finally {
       setIsLoadingHome(false);
+    }
+  };
+
+  const loadChipShelves = async (chipId: string) => {
+    const chip = HOME_CHIPS.find((c) => c.id === chipId);
+    if (!chip || chipRequestsRef.current.has(chipId)) return;
+    chipRequestsRef.current.add(chipId);
+    try {
+      const results: HomeShelf[] = await Promise.all(
+        chip.queries.map(async (q, idx) => {
+          try {
+            const songs: Song[] = await invoke("search_music", { query: q.query });
+            return {
+              id: `${chipId}-${idx}`,
+              title: q.title,
+              subtitle: q.subtitle,
+              songs: (songs || []).slice(0, 20).map(normalizeHomeSong),
+            };
+          } catch {
+            return { id: `${chipId}-${idx}`, title: q.title, subtitle: q.subtitle, songs: [] as Song[] };
+          }
+        })
+      );
+      setChipShelves((prev) => ({
+        ...prev,
+        [chipId]: results.filter((shelf) => shelf.songs.length > 0),
+      }));
+    } finally {
+      chipRequestsRef.current.delete(chipId);
+      // Kalau semua query gagal, tandai sudah dicoba agar tidak fetch berulang;
+      // pengguna bisa menekan chip lain lalu kembali untuk mencoba lagi.
+      setChipShelves((prev) => (prev[chipId] === undefined ? { ...prev, [chipId]: [] } : prev));
+    }
+  };
+
+  const handleSelectHomeChip = (chipId: string) => {
+    setActiveHomeChip(chipId);
+    if (chipId !== "all" && chipShelves[chipId] === undefined) {
+      void loadChipShelves(chipId);
     }
   };
 
@@ -1807,6 +2054,89 @@ export default function App() {
     </div>
   );
 
+  const renderTrendingCard = (song: Song, list: Song[], idx: number) => (
+    <div
+      key={`trend-${song.id}-${idx}`}
+      className={`song-card shelf-card trending-card ${currentSong?.id === song.id ? "active" : ""}`}
+      onClick={() => playSong(song, list, idx)}
+    >
+      <div className="trending-art">
+        <span className="trending-rank">#{idx + 1}</span>
+        <div className="card-thumb-wrapper">
+          <img
+            src={getHdThumbnail(song.thumbnail)}
+            alt={song.title}
+            className="card-thumb"
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onError={(e) => handleImageError(e, song.thumbnail)}
+          />
+          <div className="card-play-overlay">
+            <div className="play-circle-btn">
+              <Play size={18} fill="#fff" />
+            </div>
+          </div>
+        </div>
+      </div>
+      <div className="card-info">
+        <span className="card-title" title={song.title}>{song.title}</span>
+        <span className="card-artist" title={song.artist}>{song.artist}</span>
+      </div>
+    </div>
+  );
+
+  const renderShelfSkeletons = (keyPrefix: string, sections = 2) => (
+    <>
+      {Array.from({ length: sections }).map((_, s) => (
+        <section key={`${keyPrefix}-sk-${s}`} className="home-section">
+          <div className="section-head">
+            <div>
+              <div className="skeleton-line title home-skeleton-title" />
+              <div className="skeleton-line artist home-skeleton-subtitle" />
+            </div>
+          </div>
+          <div className="media-shelf">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className="song-card shelf-card skeleton-card">
+                <div className="card-thumb-wrapper skeleton-thumb" />
+                <div className="card-info">
+                  <div className="skeleton-line title" />
+                  <div className="skeleton-line artist" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      ))}
+    </>
+  );
+
+  const renderFeedShelf = (shelf: HomeShelf, keyPrefix: string) => (
+    <section className="home-section" key={`${keyPrefix}-${shelf.id}`}>
+      <div className="section-head">
+        <div>
+          <h2 className="section-title">{shelf.title}</h2>
+          {shelf.subtitle && <p className="section-subtitle">{shelf.subtitle}</p>}
+        </div>
+        {shelf.songs.length > 0 && (
+          <button
+            className="section-action"
+            onClick={() => playSong(shelf.songs[0], shelf.songs, 0)}
+            title={`Putar semua lagu di ${shelf.title}`}
+          >
+            <Play size={13} fill="currentColor" />
+            <span>Putar semua</span>
+          </button>
+        )}
+      </div>
+      <div className="media-shelf">
+        {shelf.songs.map((song, idx) =>
+          renderSongCard(song, shelf.songs, idx, `${keyPrefix}-${shelf.id}`)
+        )}
+      </div>
+    </section>
+  );
+
   return (
     <div className="app-container">
       {/* Persistent audio element: stays attached to the DOM for the app's lifetime */}
@@ -1911,88 +2241,136 @@ export default function App() {
           <div className="view-container home-view">
             <div className="home-greeting">
               <h1 className="view-title">{greeting}</h1>
-              <p className="view-subtitle">Siap mendengarkan? Ini musik untukmu hari ini.</p>
+              <p className="view-subtitle">Musik yang sedang tren di YouTube Music, dipilih untukmu.</p>
             </div>
 
-            {topPlayed.length === 0 && recentlyPlayed.length === 0 && (
-              <div className="home-empty-hint">
-                <Sparkles size={18} />
-                <span>Lagu yang sering kamu putar dan terakhir diputar akan muncul di sini.</span>
-              </div>
-            )}
+            {/* YouTube Music-style mood & genre chips */}
+            <div className="home-chips" role="tablist" aria-label="Jelajahi suasana dan genre">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeHomeChip === "all"}
+                className={`home-chip ${activeHomeChip === "all" ? "active" : ""}`}
+                onClick={() => handleSelectHomeChip("all")}
+              >
+                <Sparkles size={14} />
+                <span>Semua</span>
+              </button>
+              {HOME_CHIPS.map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeHomeChip === chip.id}
+                  className={`home-chip ${activeHomeChip === chip.id ? "active" : ""}`}
+                  onClick={() => handleSelectHomeChip(chip.id)}
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
 
-            {topPlayed.length > 0 && (
-              <section className="home-section">
-                <div className="section-head">
-                  <div>
-                    <h2 className="section-title">
-                      <TrendingUp size={18} />
-                      Sering Diputar
-                    </h2>
-                    <p className="section-subtitle">Lagu yang paling sering kamu putar</p>
-                  </div>
-                </div>
-                <div className="media-shelf">
-                  {topPlayed.map((stat, idx) =>
-                    renderSongCard(stat.song, topPlayedSongs, idx, "top", `${stat.count}×`)
-                  )}
-                </div>
-              </section>
-            )}
+            {activeHomeChip === "all" ? (
+              <>
+                {isLoadingHome && homeFeed.trending.length === 0 && homeFeed.shelves.length === 0 ? (
+                  renderShelfSkeletons("home", 3)
+                ) : (
+                  <>
+                    {homeFeed.trending.length > 0 && (
+                      <section className="home-section trending-section">
+                        <div className="section-head">
+                          <div>
+                            <h2 className="section-title">
+                              <TrendingUp size={18} />
+                              {homeFeed.trending_title || "Trending di YouTube Music"}
+                            </h2>
+                            <p className="section-subtitle">
+                              Tangga lagu yang lagi ramai diputar di YouTube Music Indonesia
+                            </p>
+                          </div>
+                          <button
+                            className="section-action"
+                            onClick={() => playSong(homeFeed.trending[0], homeFeed.trending, 0)}
+                            title="Putar semua lagu Trending"
+                          >
+                            <Play size={13} fill="currentColor" />
+                            <span>Putar semua</span>
+                          </button>
+                        </div>
+                        <div className="media-shelf trending-shelf">
+                          {homeFeed.trending.map((song, idx) =>
+                            renderTrendingCard(song, homeFeed.trending, idx)
+                          )}
+                        </div>
+                      </section>
+                    )}
 
-            {recentlyPlayed.length > 0 && (
-              <section className="home-section">
-                <div className="section-head">
-                  <div>
-                    <h2 className="section-title">
-                      <History size={18} />
-                      Terakhir Diputar
-                    </h2>
-                    <p className="section-subtitle">Lanjutkan dari lagu yang terakhir kamu dengarkan</p>
-                  </div>
-                </div>
-                <div className="media-shelf">
-                  {recentlyPlayed.map((stat, idx) =>
-                    renderSongCard(stat.song, recentlyPlayedSongs, idx, "recent")
-                  )}
-                </div>
-              </section>
-            )}
+                    {homeFeed.shelves.map((shelf) => renderFeedShelf(shelf, "feed"))}
+                  </>
+                )}
 
-            <section className="home-section">
-              <div className="section-head">
-                <div>
-                  <h2 className="section-title">
-                    <Sparkles size={18} />
-                    Rekomendasi Untukmu
-                  </h2>
-                  <p className="section-subtitle">Pilihan lagu dari YouTube Music, diperbarui berkala</p>
-                </div>
-              </div>
-
-              {isLoadingHome && homeSongs.length === 0 ? (
-                <div className="media-shelf">
-                  {Array.from({ length: 8 }).map((_, i) => (
-                    <div key={i} className="song-card shelf-card skeleton-card">
-                      <div className="card-thumb-wrapper skeleton-thumb" />
-                      <div className="card-info">
-                        <div className="skeleton-line title" />
-                        <div className="skeleton-line artist" />
+                {topPlayed.length > 0 && (
+                  <section className="home-section">
+                    <div className="section-head">
+                      <div>
+                        <h2 className="section-title">
+                          <TrendingUp size={18} />
+                          Sering Diputar
+                        </h2>
+                        <p className="section-subtitle">Lagu yang paling sering kamu putar</p>
                       </div>
                     </div>
-                  ))}
-                </div>
-              ) : homeSongs.length > 0 ? (
-                <div className="media-shelf">
-                  {homeSongs.map((song, idx) => renderSongCard(song, homeSongs, idx, "rec"))}
-                </div>
-              ) : (
-                <div className="home-empty-hint">
-                  <AlertCircle size={18} />
-                  <span>Rekomendasi belum bisa dimuat. Periksa koneksi internet lalu buka lagi aplikasinya.</span>
-                </div>
-              )}
-            </section>
+                    <div className="media-shelf">
+                      {topPlayed.map((stat, idx) =>
+                        renderSongCard(stat.song, topPlayedSongs, idx, "top", `${stat.count}×`)
+                      )}
+                    </div>
+                  </section>
+                )}
+
+                {recentlyPlayed.length > 0 && (
+                  <section className="home-section">
+                    <div className="section-head">
+                      <div>
+                        <h2 className="section-title">
+                          <History size={18} />
+                          Terakhir Diputar
+                        </h2>
+                        <p className="section-subtitle">Lanjutkan dari lagu yang terakhir kamu dengarkan</p>
+                      </div>
+                    </div>
+                    <div className="media-shelf">
+                      {recentlyPlayed.map((stat, idx) =>
+                        renderSongCard(stat.song, recentlyPlayedSongs, idx, "recent")
+                      )}
+                    </div>
+                  </section>
+                )}
+
+                {topPlayed.length === 0 && recentlyPlayed.length === 0 && (
+                  <div className="home-empty-hint">
+                    <Sparkles size={18} />
+                    <span>Lagu yang sering kamu putar dan terakhir diputar akan muncul di sini.</span>
+                  </div>
+                )}
+
+                {!isLoadingHome && homeFeed.trending.length === 0 && homeFeed.shelves.length === 0 && (
+                  <div className="home-empty-hint">
+                    <AlertCircle size={18} />
+                    <span>Beranda belum bisa dimuat. Periksa koneksi internet lalu buka lagi aplikasinya.</span>
+                  </div>
+                )}
+              </>
+            ) : chipShelves[activeHomeChip] === undefined ? (
+              renderShelfSkeletons(`chip-${activeHomeChip}`, 2)
+            ) : chipShelves[activeHomeChip].length > 0 ? (
+              chipShelves[activeHomeChip].map((shelf) => renderFeedShelf(shelf, `chip-${activeHomeChip}`))
+            ) : (
+              <div className="home-empty-hint">
+                <AlertCircle size={18} />
+                <span>Belum ada lagu untuk kategori ini. Coba pilih suasana atau genre lain.</span>
+              </div>
+            )}
           </div>
         )}
 

@@ -6,11 +6,12 @@ Aplikasi pemutar musik desktop Windows kustom berbasis **Rust + React + Tauri v2
 
 ## Fitur yang Sudah Terimplementasi
 
-1. **Beranda ala Spotify (Home Shelves)**:
-   - **Sering Diputar**: lagu yang paling sering diputar (dihitung otomatis dari riwayat putar di perangkat, dengan badge jumlah putaran).
-   - **Terakhir Diputar**: lagu yang terakhir diputar untuk lanjut mendengarkan.
-   - **Rekomendasi Untukmu**: rak lagu dari YouTube Music yang berganti suasana tiap 6 jam (gabungan dua seed pencarian + urutan diacak) sehingga tidak itu-itu saja.
-   - Semua riwayat putar disimpan lokal di `localStorage` (`auralys_play_stats_v1`).
+1. **Beranda ala YouTube Music (Trending & Rak Tematik)**:
+   - **Chip suasana & genre**: Semua, Galau, Santai, Semangat, Fokus, Tidur, Pop, Dangdut, K-Pop, Indo, Global — tiap chip memuat rak lagu sendiri lewat pencarian YouTube Music (di-cache selama sesi).
+   - **Trending 20 Indonesia**: tangga lagu *Trending* resmi YouTube Music (diambil dari halaman Tangga Lagu `FEmusic_charts` + playlist chart regional, bukan query pencarian) dengan kartu berperingkat #1–#20 dan tombol **Putar semua**.
+   - **Rak resmi & tematik**: chart **Video Musik Teratas Harian - Indonesia**, **Rilis Baru**, **Populer di Indonesia**, **Dangdut Trending**, **K-Pop Trending**, **Top Global Hits** — semuanya bisa diputar langsung.
+   - **Sering Diputar** & **Terakhir Diputar**: berdasarkan riwayat putar lokal (`auralys_play_stats_v1`), dengan badge jumlah putaran.
+   - Feed di-cache di `localStorage` (`auralys_home_feed_v2`) agar beranda langsung tampil saat dibuka; ada fallback ke `get_home_songs` lama bila feed baru gagal.
 
 2. **Pencarian Musik Interaktif (Search) + Riwayat Pencarian**:
    - Pencarian real-time untuk judul lagu, artis, atau album.
@@ -31,11 +32,12 @@ Aplikasi pemutar musik desktop Windows kustom berbasis **Rust + React + Tauri v2
 
 5. **Navigasi Dock & Halaman Kamu (Profil)**:
    - Navigasi utama hanya punya tiga tujuan: **Beranda**, **Pencarian**, dan **Kamu** (tab antrean di navigasi utama sudah dihapus).
-   - Di ponsel, navigasi tampil sebagai dock kapsul mengambang di atas mini player dengan pill aktif bergaya kaca.
+   - Di ponsel, navigasi tampil sebagai dock di **dasar layar** (di bawah mini player). Mini player melayang tepat di atas dock dengan sudut membulat; konten diberi ruang bawah agar tidak tertutup keduanya.
    - Halaman **Kamu** menampilkan profil lokal, statistik (total lagu diputar, jumlah favorit, riwayat pencarian), daftar **Favorit Kamu**, dan **Sering Diputar**.
 
 6. **Rust Backend (InnerTube Extraction)**:
    - `search_music`: Query ke endpoint `https://music.youtube.com/youtubei/v1/search` (Client `WEB_REMIX`).
+   - `get_home_feed`: Mengambil chart resmi dari `https://music.youtube.com/youtubei/v1/browse` (`FEmusic_charts`, lalu playlist chart regional) dan rak tematik paralel; mengembalikan `{ trending, trending_title, shelves }`.
    - `get_stream_url`: Ekstraksi stream audio langsung dari `https://www.youtube.com/youtubei/v1/player` dengan fallback multi-client (`VISIONOS` → `ANDROID_VR` → `IOS`), menghasilkan URL audio HTTPS langsung (`googlevideo.com`) berformat AAC/Opus. Proxy lokal `127.0.0.1` meneruskan stream dengan retry URL segar bila token kedaluwarsa.
 
 7. **Pemutaran di Background (Android & iOS)**:

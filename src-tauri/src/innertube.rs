@@ -33,6 +33,23 @@ pub struct TrackStreams {
     pub video: Option<StreamInfo>,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct HomeShelf {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub songs: Vec<Song>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct HomeFeed {
+    /// Lagu dari tangga lagu "Trending" YouTube Music (mis. Trending 20 Indonesia).
+    pub trending: Vec<Song>,
+    pub trending_title: String,
+    /// Rak tematik: chart resmi YouTube Music + hasil pencarian (Rilis Baru, Populer, dll).
+    pub shelves: Vec<HomeShelf>,
+}
+
 static VISITOR_ID: Mutex<Option<String>> = Mutex::new(None);
 
 const USER_AGENT_WEB: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
@@ -159,6 +176,89 @@ fn score_video_format(itag: u32, height: u64, bitrate: u64) -> u64 {
     base + (bitrate / 1000).min(5000)
 }
 
+/// Parse satu `musicResponsiveListItemRenderer` (hasil pencarian, chart, atau playlist)
+/// menjadi `Song`. Mengembalikan `None` kalau bukan lagu yang bisa diputar.
+fn parse_responsive_song(r: &serde_json::Value) -> Option<Song> {
+    let flex = r.get("flexColumns").and_then(|f| f.as_array())?;
+    if flex.is_empty() {
+        return None;
+    }
+
+    let title = flex
+        .first()
+        .and_then(|c| c.pointer("/musicResponsiveListItemFlexColumnRenderer/text/runs/0/text"))
+        .and_then(|t| t.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if title.is_empty() {
+        return None;
+    }
+
+    let mut video_id = flex
+        .first()
+        .and_then(|c| c.pointer("/musicResponsiveListItemFlexColumnRenderer/text/runs/0/navigationEndpoint/watchEndpoint/videoId"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if video_id.is_empty() {
+        video_id = r
+            .pointer("/playlistItemData/videoId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+    }
+    if video_id.is_empty() {
+        video_id = r
+            .pointer("/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/videoId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+    }
+    if video_id.is_empty() {
+        return None;
+    }
+
+    let mut artist = String::new();
+    if flex.len() > 1 {
+        if let Some(runs) = flex[1]
+            .pointer("/musicResponsiveListItemFlexColumnRenderer/text/runs")
+            .and_then(|v| v.as_array())
+        {
+            for run in runs {
+                if let Some(txt) = run.get("text").and_then(|t| t.as_str()) {
+                    let trimmed = txt.trim();
+                    if trimmed == "\u{2022}" || trimmed == "|" || trimmed == "\u{00b7}" || trimmed == "\u{2013}" {
+                        break;
+                    }
+                    artist.push_str(txt);
+                }
+            }
+        }
+    }
+    let artist = artist.trim().to_string();
+
+    let raw_thumb = r
+        .pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails")
+        .and_then(|t| t.as_array())
+        .and_then(|arr| arr.last())
+        .and_then(|last| last.get("url"))
+        .and_then(|u| u.as_str())
+        .unwrap_or("");
+    let thumbnail = if raw_thumb.is_empty() {
+        upgrade_thumbnail_to_hd(&format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", video_id))
+    } else {
+        upgrade_thumbnail_to_hd(raw_thumb)
+    };
+
+    Some(Song {
+        id: video_id,
+        title,
+        artist,
+        thumbnail,
+    })
+}
+
 pub async fn search_music(query: &str) -> Result<Vec<Song>, String> {
     let client = reqwest::Client::new();
     let mut client_ctx = serde_json::json!({
@@ -239,83 +339,14 @@ pub async fn search_music(query: &str) -> Result<Vec<Song>, String> {
                     continue;
                 };
 
-                let flex = match r.get("flexColumns").and_then(|f| f.as_array()) {
-                    Some(f) if !f.is_empty() => f,
-                    _ => continue,
+                let Some(song) = parse_responsive_song(r) else {
+                    continue;
                 };
 
-                let title = flex
-                    .first()
-                    .and_then(|c| c.pointer("/musicResponsiveListItemFlexColumnRenderer/text/runs/0/text"))
-                    .and_then(|t| t.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-
-                if title.is_empty() {
-                    continue;
-                }
-
-                let mut video_id = flex
-                    .first()
-                    .and_then(|c| c.pointer("/musicResponsiveListItemFlexColumnRenderer/text/runs/0/navigationEndpoint/watchEndpoint/videoId"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-
-                if video_id.is_empty() {
-                    video_id = r
-                        .pointer("/playlistItemData/videoId")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                }
-
-                if video_id.is_empty() {
-                    video_id = r
-                        .pointer("/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/videoId")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                }
-
-                if video_id.is_empty() {
-                    continue;
-                }
-
-                let mut artist = String::new();
-                if flex.len() > 1 {
-                    if let Some(runs) = flex[1].pointer("/musicResponsiveListItemFlexColumnRenderer/text/runs").and_then(|v| v.as_array()) {
-                        for run in runs {
-                            if let Some(txt) = run.get("text").and_then(|t| t.as_str()) {
-                                if txt.trim() == "â€¢" || txt.trim() == "|" {
-                                    break;
-                                }
-                                artist.push_str(txt);
-                            }
-                        }
-                    }
-                }
-                let artist = artist.trim().to_string();
-
-                let raw_thumb = r
-                    .pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails")
-                    .and_then(|t| t.as_array())
-                    .and_then(|arr| arr.last())
-                    .and_then(|last| last.get("url"))
-                    .and_then(|u| u.as_str())
-                    .unwrap_or("");
-                let thumbnail = upgrade_thumbnail_to_hd(raw_thumb);
-
                 // Deduplicate by videoId and by normalized (title, artist)
-                let title_key = format!("{}:{}", title.to_lowercase(), artist.to_lowercase());
-                if seen_ids.insert(video_id.clone()) && seen_titles.insert(title_key) {
-                    songs.push(Song {
-                        id: video_id,
-                        title,
-                        artist,
-                        thumbnail,
-                    });
+                let title_key = format!("{}:{}", song.title.to_lowercase(), song.artist.to_lowercase());
+                if seen_ids.insert(song.id.clone()) && seen_titles.insert(title_key) {
+                    songs.push(song);
                 }
             }
         }
@@ -847,6 +878,255 @@ pub async fn get_home_recommendations() -> Result<Vec<Song>, String> {
     }
 
     Ok(songs)
+}
+
+fn music_browse_context() -> serde_json::Value {
+    serde_json::json!({
+        "client": {
+            "clientName": "WEB_REMIX",
+            "clientVersion": "1.20240101.01.00",
+            "hl": "id",
+            "gl": "ID"
+        }
+    })
+}
+
+async fn browse_music(client: &reqwest::Client, body: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let resp = client
+        .post("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false")
+        .header("Content-Type", "application/json")
+        .header("User-Agent", USER_AGENT_WEB)
+        .json(body)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to send browse request: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Browse request failed with status {}", resp.status()));
+    }
+    resp.json::<serde_json::Value>()
+        .await
+        .map_err(|e| format!("Failed to parse browse JSON: {}", e))
+}
+
+/// Ambil daftar chart resmi dari halaman Tangga Lagu YouTube Music (FEmusic_charts):
+/// pasangan (judul chart, browseId playlist).
+async fn fetch_chart_items(client: &reqwest::Client) -> Vec<(String, String)> {
+    let body = serde_json::json!({
+        "context": music_browse_context(),
+        "browseId": "FEmusic_charts"
+    });
+    let Ok(json) = browse_music(client, &body).await else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    let sections = json
+        .pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
+        .and_then(|v| v.as_array());
+    if let Some(sections) = sections {
+        for section in sections {
+            let Some(contents) = section
+                .get("musicCarouselShelfRenderer")
+                .and_then(|c| c.get("contents"))
+                .and_then(|c| c.as_array())
+            else {
+                continue;
+            };
+            for item in contents {
+                let Some(two_row) = item.get("musicTwoRowItemRenderer") else {
+                    continue;
+                };
+                let title: String = two_row
+                    .pointer("/title/runs")
+                    .and_then(|r| r.as_array())
+                    .map(|runs| {
+                        runs.iter()
+                            .filter_map(|r| r.get("text").and_then(|t| t.as_str()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let browse_id = two_row
+                    .pointer("/navigationEndpoint/browseEndpoint/browseId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if !title.is_empty() && (browse_id.starts_with("VL") || browse_id.starts_with("MPRE")) {
+                    items.push((title, browse_id.to_string()));
+                }
+            }
+        }
+    }
+    items
+}
+
+/// Ambil lagu-lagu dari halaman playlist/chart YouTube Music.
+fn extract_playlist_songs(json: &serde_json::Value, limit: usize) -> Vec<Song> {
+    let mut songs: Vec<Song> = Vec::new();
+    let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut seen_titles: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    let mut shelves: Vec<&serde_json::Value> = Vec::new();
+    for pointer in [
+        "/contents/twoColumnBrowseResultsRenderer/secondaryContents/sectionListRenderer/contents",
+        "/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents",
+        "/contents/singleColumnBrowseResultsRenderer/contents/0/sectionListRenderer/contents",
+    ] {
+        if let Some(arr) = json.pointer(pointer).and_then(|v| v.as_array()) {
+            shelves.extend(arr.iter());
+        }
+    }
+
+    for shelf in shelves {
+        let items = shelf
+            .get("musicPlaylistShelfRenderer")
+            .and_then(|s| s.get("contents"))
+            .and_then(|c| c.as_array())
+            .or_else(|| {
+                shelf
+                    .get("musicShelfRenderer")
+                    .and_then(|s| s.get("contents"))
+                    .and_then(|c| c.as_array())
+            });
+        let Some(items) = items else {
+            continue;
+        };
+        for item in items {
+            let Some(r) = item.get("musicResponsiveListItemRenderer") else {
+                continue;
+            };
+            let Some(song) = parse_responsive_song(r) else {
+                continue;
+            };
+            let title_key = format!("{}:{}", song.title.to_lowercase(), song.artist.to_lowercase());
+            if seen_ids.insert(song.id.clone()) && seen_titles.insert(title_key) {
+                songs.push(song);
+                if songs.len() >= limit {
+                    return songs;
+                }
+            }
+        }
+    }
+    songs
+}
+
+async fn fetch_chart_playlist(client: &reqwest::Client, browse_id: &str, limit: usize) -> Result<Vec<Song>, String> {
+    let body = serde_json::json!({
+        "context": music_browse_context(),
+        "browseId": browse_id
+    });
+    let json = browse_music(client, &body).await?;
+    Ok(extract_playlist_songs(&json, limit))
+}
+
+/// Beranda ala YouTube Music: tangga lagu Trending resmi + rak tematik.
+pub async fn get_home_feed() -> Result<HomeFeed, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
+    let year = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| 1970 + d.as_secs() / 31_556_952)
+        .unwrap_or(2026);
+
+    // 1) Cari chart resmi yang sedang tampil di YouTube Music (regional mengikuti IP).
+    let chart_items = fetch_chart_items(&client).await;
+    let trending_item = chart_items
+        .iter()
+        .find(|(title, _)| title.to_lowercase().contains("trending"))
+        .or_else(|| chart_items.first())
+        .cloned();
+    let secondary_chart = chart_items
+        .iter()
+        .find(|(title, id)| {
+            Some(id) != trending_item.as_ref().map(|(_, tid)| tid)
+                && (title.contains("100") || title.to_lowercase().contains("top") || title.contains("Teratas"))
+        })
+        .cloned();
+
+    // 2) Rak tematik dari pencarian YouTube Music.
+    let queries: [(&str, &str, &str, String); 5] = [
+        ("rilis-baru", "Rilis Baru", "Lagu-lagu baru yang sedang ramai", format!("Lagu Baru {}", year)),
+        ("populer", "Populer di Indonesia", "Lagu yang paling banyak diputar", format!("Lagu Populer Indonesia {}", year)),
+        ("dangdut", "Dangdut Trending", "Dangdut pilihan yang lagi naik daun", format!("Dangdut Terbaru {}", year)),
+        ("kpop", "K-Pop Trending", "K-pop yang sedang tren", format!("K-Pop Trending {}", year)),
+        ("global", "Top Global Hits", "Hit dunia yang sedang populer", "Top Hits Global".to_string()),
+    ];
+
+    let trending_fut = async {
+        match &trending_item {
+            Some((_, id)) => fetch_chart_playlist(&client, id, 20).await.unwrap_or_default(),
+            None => Vec::new(),
+        }
+    };
+    let chart_shelf_fut = async {
+        match &secondary_chart {
+            Some((_, id)) => fetch_chart_playlist(&client, id, 20).await.unwrap_or_default(),
+            None => Vec::new(),
+        }
+    };
+    let search_fut = |query: String| async move {
+        search_music(&query).await.unwrap_or_default()
+    };
+
+    let (trending, chart_shelf_songs, s0, s1, s2, s3, s4) = tokio::join!(
+        trending_fut,
+        chart_shelf_fut,
+        search_fut(queries[0].3.clone()),
+        search_fut(queries[1].3.clone()),
+        search_fut(queries[2].3.clone()),
+        search_fut(queries[3].3.clone()),
+        search_fut(queries[4].3.clone()),
+    );
+    let search_results = [s0, s1, s2, s3, s4];
+
+    let trending_title = trending_item
+        .as_ref()
+        .map(|(t, _)| t.clone())
+        .unwrap_or_else(|| "Trending di YouTube Music".to_string());
+
+    let mut shelves: Vec<HomeShelf> = Vec::new();
+    if let Some((title, _)) = &secondary_chart {
+        if !chart_shelf_songs.is_empty() {
+            shelves.push(HomeShelf {
+                id: "chart".to_string(),
+                title: title.clone(),
+                subtitle: "Tangga lagu resmi YouTube Music Indonesia".to_string(),
+                songs: chart_shelf_songs,
+            });
+        }
+    }
+    for ((id, title, subtitle, _), mut songs) in queries.iter().zip(search_results.into_iter()) {
+        songs.truncate(20);
+        if !songs.is_empty() {
+            shelves.push(HomeShelf {
+                id: id.to_string(),
+                title: title.to_string(),
+                subtitle: subtitle.to_string(),
+                songs,
+            });
+        }
+    }
+
+    if trending.is_empty() && shelves.is_empty() {
+        // Fallback terakhir: rekomendasi lama kalau chart & pencarian gagal semua.
+        let songs = get_home_recommendations().await?;
+        return Ok(HomeFeed {
+            trending: Vec::new(),
+            trending_title,
+            shelves: vec![HomeShelf {
+                id: "rec".to_string(),
+                title: "Rekomendasi Untukmu".to_string(),
+                subtitle: "Pilihan lagu dari YouTube Music, diperbarui berkala".to_string(),
+                songs,
+            }],
+        });
+    }
+
+    Ok(HomeFeed {
+        trending,
+        trending_title,
+        shelves,
+    })
 }
 
 pub async fn get_radio_queue(video_id: &str) -> Result<Vec<Song>, String> {
