@@ -60,3 +60,14 @@ Project ini juga sudah disiapkan untuk build ke **iOS** lewat **GitHub Actions (
 - Workflow CI: `.github/workflows/ios-build.yml`
 - Konfigurasi iOS: `src-tauri/Info.ios.plist` + `scripts/ios-patch.mjs`
 - Panduan lengkap (bahasa Indonesia): [`docs/IOS-BUILD.md`](docs/IOS-BUILD.md)
+
+## Android
+
+Project juga bisa di-build menjadi **APK Android** langsung dari PC Windows ini (JDK 17 + Android SDK + NDK sudah terpasang):
+
+```powershell
+node node_modules/@tauri-apps/cli/tauri.js android build --apk --target aarch64
+```
+
+- Project Android: `src-tauri/gen/android/` (sudah di-kustomisasi: nama **Auralys**, ikon adaptif baru, tema gelap, edge-to-edge + safe area native, izin HTTP lokal untuk proxy stream)
+- Panduan lengkap (bahasa Indonesia): [`docs/ANDROID-BUILD.md`](docs/ANDROID-BUILD.md)
