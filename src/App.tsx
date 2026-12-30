@@ -32,6 +32,7 @@ import {
   History,
   Clock,
   Trash2,
+  UserRound,
   Infinity as InfinityIcon,
 } from "lucide-react";
 import "./App.css";
@@ -172,7 +173,7 @@ export function parseLrc(lrc?: string): LyricLine[] {
   return result;
 }
 
-type TabType = "home" | "search" | "queue";
+type TabType = "home" | "search" | "you";
 
 export function getHdThumbnail(url?: string): string {
   if (!url) return "";
@@ -480,6 +481,23 @@ export default function App() {
     [playStats]
   );
   const recentlyPlayedSongs = useMemo(() => recentlyPlayed.map((stat) => stat.song), [recentlyPlayed]);
+  const totalPlayCount = useMemo(
+    () => Object.values(playStats).reduce((sum, stat) => sum + stat.count, 0),
+    [playStats]
+  );
+  const favoriteSongs = useMemo(() => {
+    if (favorites.size === 0) return [];
+    const catalog = new Map<string, Song>();
+    for (const stat of Object.values(playStats)) catalog.set(stat.song.id, stat.song);
+    for (const song of topPlayedSongs) catalog.set(song.id, song);
+    for (const song of recentlyPlayedSongs) catalog.set(song.id, song);
+    for (const song of queue) catalog.set(song.id, song);
+    for (const song of homeSongs) catalog.set(song.id, song);
+    for (const song of searchResults) catalog.set(song.id, song);
+    return Array.from(favorites)
+      .map((id) => catalog.get(id))
+      .filter((song): song is Song => Boolean(song));
+  }, [favorites, playStats, topPlayedSongs, recentlyPlayedSongs, queue, homeSongs, searchResults]);
 
   useEffect(() => {
     parsedLyricsRef.current = parsedLyrics;
@@ -1832,11 +1850,11 @@ export default function App() {
           </div>
 
           <div
-            className={`nav-item ${activeTab === "queue" ? "active" : ""}`}
-            onClick={() => setActiveTab("queue")}
+            className={`nav-item ${activeTab === "you" ? "active" : ""}`}
+            onClick={() => setActiveTab("you")}
           >
-            <ListMusic size={18} />
-            <span>Antrean ({queue.length})</span>
+            <UserRound size={18} />
+            <span>Kamu</span>
           </div>
         </nav>
       </aside>
@@ -2120,71 +2138,127 @@ export default function App() {
           </div>
         )}
 
-        {/* Queue View */}
-        {activeTab === "queue" && (
-          <div className="view-container">
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, flexWrap: "wrap" }}>
-              <div>
-                <h1 className="view-title">Daftar Antrean Pemutaran</h1>
+        {/* You / Profile View */}
+        {activeTab === "you" && (
+          <div className="view-container you-view">
+            <section className="you-hero">
+              <div className="you-avatar">
+                <UserRound size={34} />
+              </div>
+              <div className="you-identity">
+                <h1 className="view-title">Kamu</h1>
                 <p className="view-subtitle">
-                  Total {queue.length} lagu dalam daftar antrean
-                  {isAutoplayEnabled && seedSong
-                    ? ` • Autoplay Genre: ${seedSong.title} (${seedSong.artist})`
-                    : ""}
+                  Profil lokal Kuri Music • data tersimpan di perangkat ini
                 </p>
               </div>
-              <button
-                className={`provider-chip ${isAutoplayEnabled ? "active" : ""}`}
-                onClick={() => setIsAutoplayEnabled((prev) => !prev)}
-                title="Putar otomatis lagu dengan genre & mood yang sama dengan lagu awal"
-                style={{ display: "flex", alignItems: "center", gap: 6 }}
-              >
-                <InfinityIcon size={15} />
-                <span>{isAutoplayEnabled ? "Autoplay Genre: Aktif" : "Autoplay Genre: Nonaktif"}</span>
-              </button>
+            </section>
+
+            <div className="you-stats">
+              <div className="you-stat">
+                <Play size={18} />
+                <span className="you-stat-value">{totalPlayCount}</span>
+                <span className="you-stat-label">Lagu diputar</span>
+              </div>
+              <div className="you-stat">
+                <Heart size={18} />
+                <span className="you-stat-value">{favorites.size}</span>
+                <span className="you-stat-label">Favorit</span>
+              </div>
+              <div className="you-stat">
+                <History size={18} />
+                <span className="you-stat-value">{searchHistory.length}</span>
+                <span className="you-stat-label">Pencarian</span>
+              </div>
             </div>
 
-            <div className="song-list">
-              {queue.map((song, idx) => (
-                <div
-                  key={`${song.id}-${idx}`}
-                  className={`song-row ${idx === currentIndex ? "active" : ""}`}
-                  onClick={() => {
-                    setCurrentIndex(idx);
-                    playSong(song);
-                  }}
-                >
-                  <span style={{ fontSize: 13, color: "var(--text-faint)", width: 24 }}>
-                    {idx + 1}
-                  </span>
-                  <img
-                    src={getHdThumbnail(song.thumbnail)}
-                    alt={song.title}
-                    className="row-thumb"
-                    referrerPolicy="no-referrer"
-                    onError={(e) => handleImageError(e, song.thumbnail)}
-                  />
-                  <div className="row-info">
-                    <span className="row-title">{song.title}</span>
-                    <span className="row-artist">{song.artist}</span>
-                  </div>
-                  {idx === currentIndex && (
-                    <Radio size={16} color="var(--accent)" className="spinner" />
-                  )}
-                  <button
-                    className="control-btn"
-                    title="Tonton Video Musik HD"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setCurrentIndex(idx);
-                      playSong(song, undefined, undefined, "video");
-                    }}
-                  >
-                    <Film size={18} />
-                  </button>
+            <section className="home-section">
+              <div className="section-head">
+                <div>
+                  <h2 className="section-title">
+                    <Heart size={18} />
+                    Favorit Kamu
+                  </h2>
+                  <p className="section-subtitle">Lagu yang kamu tandai dengan hati</p>
                 </div>
-              ))}
-            </div>
+              </div>
+              {favoriteSongs.length > 0 ? (
+                <div className="song-list">
+                  {favoriteSongs.map((song, idx) => (
+                    <div
+                      key={song.id}
+                      className={`song-row ${currentSong?.id === song.id ? "active" : ""}`}
+                      onClick={() => playSong(song, favoriteSongs, idx)}
+                    >
+                      <img
+                        src={getHdThumbnail(song.thumbnail)}
+                        alt={song.title}
+                        className="row-thumb"
+                        referrerPolicy="no-referrer"
+                        onError={(e) => handleImageError(e, song.thumbnail)}
+                      />
+                      <div className="row-info">
+                        <span className="row-title">{song.title}</span>
+                        <span className="row-artist">{song.artist}</span>
+                      </div>
+                      <button
+                        className="control-btn"
+                        title="Hapus dari favorit"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleFavorite(song.id);
+                        }}
+                      >
+                        <Heart size={18} color="var(--accent)" fill="var(--accent)" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="home-empty-hint">
+                  <Heart size={18} />
+                  <span>
+                    Belum ada lagu favorit. Ketuk ikon hati pada sebuah lagu untuk menyimpannya di
+                    sini.
+                  </span>
+                </div>
+              )}
+            </section>
+
+            {topPlayed.length > 0 && (
+              <section className="home-section">
+                <div className="section-head">
+                  <div>
+                    <h2 className="section-title">
+                      <TrendingUp size={18} />
+                      Sering Diputar
+                    </h2>
+                    <p className="section-subtitle">Lagu yang paling sering kamu putar</p>
+                  </div>
+                </div>
+                <div className="song-list">
+                  {topPlayed.slice(0, 5).map((stat, idx) => (
+                    <div
+                      key={stat.song.id}
+                      className={`song-row ${currentSong?.id === stat.song.id ? "active" : ""}`}
+                      onClick={() => playSong(stat.song, topPlayedSongs, idx)}
+                    >
+                      <img
+                        src={getHdThumbnail(stat.song.thumbnail)}
+                        alt={stat.song.title}
+                        className="row-thumb"
+                        referrerPolicy="no-referrer"
+                        onError={(e) => handleImageError(e, stat.song.thumbnail)}
+                      />
+                      <div className="row-info">
+                        <span className="row-title">{stat.song.title}</span>
+                        <span className="row-artist">{stat.song.artist}</span>
+                      </div>
+                      <span className="you-play-count">{stat.count}×</span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
           </div>
         )}
       </main>
@@ -2367,14 +2441,6 @@ export default function App() {
               onChange={handleVolume}
             />
           )}
-
-          <button
-            className={`control-btn ${activeTab === "queue" ? "active" : ""}`}
-            onClick={() => setActiveTab(activeTab === "queue" ? "home" : "queue")}
-            title="Daftar Antrean"
-          >
-            <ListMusic size={18} />
-          </button>
 
           {currentSong && (
             <button

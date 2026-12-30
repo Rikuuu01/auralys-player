@@ -627,7 +627,89 @@
   flex-shrink: 0;
 }
 
-/* Song List (Search & Queue) */
+/* You / Profile View */
+.you-view {
+  gap: 22px;
+}
+
+.you-hero {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 18px 20px;
+  border-radius: 20px;
+  border: 1px solid var(--border-line);
+  background:
+    radial-gradient(circle at 0% 0%, rgba(255, 107, 74, 0.22), transparent 55%),
+    radial-gradient(circle at 100% 100%, rgba(138, 92, 255, 0.16), transparent 60%),
+    var(--bg-card);
+}
+
+.you-avatar {
+  width: 64px;
+  height: 64px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  background: linear-gradient(135deg, var(--accent), #ff9854);
+  box-shadow: 0 10px 24px var(--accent-glow);
+}
+
+.you-identity {
+  min-width: 0;
+}
+
+.you-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.you-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  border: 1px solid var(--border-line);
+  background: var(--bg-card);
+  min-width: 0;
+}
+
+.you-stat svg {
+  color: var(--accent);
+  margin-bottom: 4px;
+}
+
+.you-stat-value {
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.5px;
+  color: var(--text-main);
+  line-height: 1.1;
+}
+
+.you-stat-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.you-play-count {
+  flex-shrink: 0;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 107, 74, 0.3);
+  background: rgba(255, 107, 74, 0.12);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+/* Song List (Search, Favorites & Profile) */
 .song-list {
   display: flex;
   flex-direction: column;
@@ -2238,7 +2320,7 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
 /* =========================================================
    MOBILE / iOS PHONE LAYOUT (portrait, <= 820px wide)
    - Safe areas for notch / Dynamic Island / home indicator
-   - Sidebar becomes a compact top tab bar
+   - Sidebar becomes a floating bottom dock above the mini player
    - Player bar becomes a one-row mini player with progress line
    - Expanded player, lyrics and queue fit a phone screen
    ========================================================= */
@@ -2252,39 +2334,27 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
     flex-direction: column;
   }
 
+  /* ---------- Floating bottom dock ---------- */
   .sidebar {
-    width: 100%;
+    position: fixed;
+    left: calc(12px + var(--safe-left));
+    right: calc(12px + var(--safe-right));
+    bottom: calc(var(--player-bar-h) + var(--safe-bottom) + 10px);
+    width: auto;
     flex-direction: row;
     align-items: center;
-    gap: 8px;
-    padding: calc(8px + var(--safe-top)) calc(12px + var(--safe-right)) 8px calc(12px + var(--safe-left));
-    border-right: none;
-    border-bottom: 1px solid var(--border-line);
-    background-color: rgba(15, 14, 19, 0.92);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
-    z-index: 20;
+    padding: 7px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 999px;
+    background: rgba(20, 19, 25, 0.78);
+    backdrop-filter: blur(24px) saturate(140%);
+    -webkit-backdrop-filter: blur(24px) saturate(140%);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    z-index: 60;
   }
 
+  /* The dock only holds the tabs; the brand mark lives in the app icon */
   .brand {
-    padding: 0;
-    gap: 8px;
-    flex-shrink: 0;
-  }
-
-  .brand-icon {
-    width: 30px;
-    height: 30px;
-    border-radius: 9px;
-  }
-
-  .brand-icon svg {
-    width: 17px;
-    height: 17px;
-  }
-
-  /* The 3 tabs use the full width; the wordmark is hidden to give them room */
-  .brand-name {
     display: none;
   }
 
@@ -2298,30 +2368,42 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
   .nav-item {
     flex: 1 1 0;
     min-width: 0;
+    flex-direction: column;
     justify-content: center;
-    gap: 5px;
-    padding: 9px 4px;
-    font-size: 11.5px;
-    border-radius: 10px;
+    gap: 3px;
+    min-height: 52px;
+    padding: 8px 4px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.1px;
+    border-radius: 999px;
     border: 1px solid transparent;
+    transition: background 0.25s ease, color 0.2s ease, transform 0.15s ease;
   }
 
   .nav-item svg {
     flex-shrink: 0;
-    width: 16px;
-    height: 16px;
+    width: 20px;
+    height: 20px;
   }
 
   .nav-item span {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    max-width: 100%;
   }
 
   .nav-item.active {
     padding-left: 4px;
-    border: 1px solid rgba(255, 107, 74, 0.35);
-    background: rgba(255, 107, 74, 0.16);
+    color: #fff;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.1));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 6px 16px rgba(0, 0, 0, 0.25);
+  }
+
+  .nav-item:active {
+    transform: scale(0.96);
   }
 
   /* ---------- Header & search ---------- */
@@ -2359,7 +2441,8 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
   }
 
   .view-container {
-    padding: 16px 14px 28px;
+    /* Bottom clearance so content scrolls clear of the floating dock */
+    padding: 16px 14px 108px;
     gap: 16px;
   }
 
@@ -2617,8 +2700,51 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
     width: 148px;
     height: 84px;
     right: calc(10px + var(--safe-right));
-    bottom: calc(var(--player-bar-h) + var(--safe-bottom) + 10px);
+    /* Sit above the floating dock, not on top of it */
+    bottom: calc(var(--player-bar-h) + var(--safe-bottom) + 88px);
     border-radius: 12px;
+  }
+
+  /* ---------- You / Profile view ---------- */
+  .you-view {
+    gap: 16px;
+  }
+
+  .you-hero {
+    padding: 14px;
+    gap: 12px;
+    border-radius: 16px;
+  }
+
+  .you-avatar {
+    width: 52px;
+    height: 52px;
+  }
+
+  .you-avatar svg {
+    width: 26px;
+    height: 26px;
+  }
+
+  .you-hero .view-title {
+    font-size: 22px;
+  }
+
+  .you-stats {
+    gap: 8px;
+  }
+
+  .you-stat {
+    padding: 11px 12px;
+    border-radius: 14px;
+  }
+
+  .you-stat-value {
+    font-size: 20px;
+  }
+
+  .you-stat-label {
+    font-size: 11px;
   }
 
   /* ---------- Toast ---------- */
