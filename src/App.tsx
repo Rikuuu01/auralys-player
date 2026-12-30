@@ -1519,6 +1519,13 @@ export default function App() {
     return "Selamat malam";
   })();
 
+  // Progress fill (accent) untuk semua slider seek: player bar, tab Pemutar, dan header Lirik.
+  const seekPercent =
+    Number.isFinite(duration) && duration > 0
+      ? Math.max(0, Math.min(100, (currentTime / duration) * 100))
+      : 0;
+  const seekStyle = { "--seek-progress": `${seekPercent}%` } as React.CSSProperties;
+
   const renderSongCard = (
     song: Song,
     list: Song[],
@@ -2094,11 +2101,13 @@ export default function App() {
             <input
               type="range"
               className="seek-slider"
+              style={seekStyle}
               min={0}
               max={duration || 100}
               step={0.1}
               value={currentTime}
               onChange={handleSeek}
+              aria-label="Posisi lagu"
             />
             <span className="time-label">{formatTime(duration)}</span>
           </div>
@@ -2335,11 +2344,13 @@ export default function App() {
                   <input
                     type="range"
                     className="expanded-seek-slider"
+                    style={seekStyle}
                     min={0}
                     max={duration || 100}
                     step={0.1}
                     value={currentTime}
                     onChange={handleSeek}
+                    aria-label="Posisi lagu"
                   />
                   <div className="expanded-time-row">
                     <span>{formatTime(currentTime)}</span>
@@ -2556,11 +2567,13 @@ export default function App() {
                   <input
                     type="range"
                     className="expanded-seek-slider"
+                    style={seekStyle}
                     min={0}
                     max={duration || 100}
                     step={0.1}
                     value={currentTime}
                     onChange={handleSeek}
+                    aria-label="Posisi lagu"
                   />
                   <div className="expanded-time-row">
                     <span>{formatTime(currentTime)}</span>
