@@ -36,6 +36,7 @@ Aplikasi pemutar musik desktop Windows kustom berbasis **Rust + React + Tauri v2
 6. **Pemutaran di Background (Android & iOS)**:
    - Android: foreground service `PlaybackService` + wake lock + notifikasi media (tombol Sebelumnya / Putar-Jeda / Berikutnya) menjaga audio WebView tetap jalan saat aplikasi di background atau layar terkunci. `MainActivity.onPause()` langsung me-resume WebView agar Chromium tidak menghentikan audio.
    - iOS: `UIBackgroundModes: audio` + `AVAudioSession` kategori `playback`, elemen `<audio>` permanen di DOM, dan pemulihan otomatis bila WKWebView menjeda audio tanpa diminta (mis. saat pindah tab Pemutar/Lirik/Antrean atau kembali dari background).
+   - Koreksi durasi iOS: AVFoundation membaca file AAC fMP4 dari `googlevideo` sebagai 2x durasi aslinya (lagu 3:33 terbaca 7:06 lalu hening setelah sampel terakhir). `get_stream_url` kini mengirim `audio_duration` asli (dari `approxDurationMs` / parameter `dur` URL), dan UI memakai durasi itu untuk total waktu, seekbar, MediaSession, serta berpindah lagu di akhir asli meskipun engine masih melaporkan sisa hening.
 
 ---
 

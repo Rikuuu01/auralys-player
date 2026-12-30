@@ -11,6 +11,8 @@ pub struct StreamResult {
     pub audio_url: String,
     pub video_url: Option<String>,
     pub has_video: bool,
+    /// Durasi asli lagu (detik) dari katalog; 0 kalau tidak diketahui.
+    pub audio_duration: f64,
 }
 
 #[tauri::command]
@@ -25,7 +27,7 @@ async fn get_stream_url(video_id: String, force_refresh: Option<bool>) -> Result
     }
     // Resolve (and cache) the stream now so that failures are reported to the UI
     // immediately, and the proxy request that follows is served from cache.
-    proxy::get_audio_stream(&video_id).await?;
+    let audio = proxy::get_audio_stream(&video_id).await?;
     let port = proxy::get_proxy_port();
     let audio_url = format!("http://127.0.0.1:{}/stream?v={}&type=audio", port, video_id);
     let video_url = format!("http://127.0.0.1:{}/stream?v={}&type=video", port, video_id);
@@ -33,6 +35,7 @@ async fn get_stream_url(video_id: String, force_refresh: Option<bool>) -> Result
         audio_url,
         video_url: Some(video_url),
         has_video: true,
+        audio_duration: audio.duration_ms as f64 / 1000.0,
     })
 }
 

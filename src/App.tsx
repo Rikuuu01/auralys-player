@@ -47,6 +47,8 @@ interface StreamResult {
   audio_url: string;
   video_url?: string;
   has_video: boolean;
+  /** Durasi asli lagu (detik) dari katalog; 0/undefined kalau tidak diketahui. */
+  audio_duration?: number;
 }
 
 export interface SyllableWord {
@@ -214,12 +216,34 @@ function getNativeBridge(): AuralysNativeBridge | null {
   }
 }
 
+// Durasi efektif lagu: durasi asli dari katalog sebagai batas atas.
+// AVFoundation di iOS membaca file AAC fMP4 dari googlevideo sebagai 2x panjang
+// aslinya (mis. lagu 3:33 terbaca 7:06), lalu memutar keheningan setelah sampel
+// terakhir. Semua tampilan/seek/akhir-lagu memakai durasi efektif ini.
+function computeEffectiveDuration(nativeDuration: number, expectedDuration: number): number {
+  const nativeValid = Number.isFinite(nativeDuration) && nativeDuration > 0;
+  if (expectedDuration > 0) {
+    return nativeValid ? Math.min(nativeDuration, expectedDuration) : expectedDuration;
+  }
+  return nativeValid ? nativeDuration : 0;
+}
+
+// True bila durasi yang dilaporkan engine jauh melebihi durasi asli (kasus iOS 2x).
+function isDurationInflated(nativeDuration: number, expectedDuration: number): boolean {
+  if (expectedDuration <= 0) return false;
+  if (!Number.isFinite(nativeDuration)) return true;
+  return nativeDuration > expectedDuration + Math.max(2, expectedDuration * 0.1);
+}
+
 // Push current playback position to the OS Now Playing / lock screen UI.
-function updateMediaSessionPosition(audio: HTMLAudioElement) {
+function updateMediaSessionPosition(audio: HTMLAudioElement, effectiveDuration?: number) {
   if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
   const ms = navigator.mediaSession;
   if (typeof ms.setPositionState !== "function") return;
-  const dur = audio.duration;
+  const dur =
+    effectiveDuration !== undefined && effectiveDuration > 0
+      ? effectiveDuration
+      : audio.duration;
   if (!Number.isFinite(dur) || dur <= 0) return;
   try {
     ms.setPositionState({
@@ -430,6 +454,10 @@ export default function App() {
   // Dipakai untuk memulihkan playback bila WebView menjeda audio tanpa diminta.
   const wantPlayingRef = useRef(false);
   const togglePlayRef = useRef<() => void>(() => {});
+  // Durasi asli lagu dari katalog backend (detik); 0 kalau tidak diketahui.
+  const expectedDurationRef = useRef(0);
+  // Mencegah lagu yang sama memicu pindah-lagu dua kali (onended + deteksi akhir manual).
+  const trackEndHandledRef = useRef(false);
 
   currentSongRef.current = currentSong;
   queueRef.current = queue;
@@ -511,12 +539,44 @@ export default function App() {
 
     audio.volume = volume;
 
+    // Akhir lagu yang andal: di iOS AVFoundation membaca AAC fMP4 googlevideo
+    // sebagai 2x durasi asli dan terus "memutar" keheningan setelah sampel
+    // terakhir, jadi event `ended` baru datang jauh terlambat. Pindah lagu saat
+    // timeline mencapai durasi asli dari katalog.
+    const handleTrackEnded = () => {
+      if (trackEndHandledRef.current) return;
+      trackEndHandledRef.current = true;
+      handleNextRef.current();
+    };
+    const maybeFinishInflatedTrack = (tolerance: number): boolean => {
+      const expected = expectedDurationRef.current;
+      if (expected <= 0) return false;
+      if (!isDurationInflated(audio.duration, expected)) return false;
+      if (
+        audio.currentTime >= expected - tolerance ||
+        lastProgressTimeRef.current >= expected - tolerance
+      ) {
+        handleTrackEnded();
+        return true;
+      }
+      return false;
+    };
+    const syncEffectiveDuration = () => {
+      if (unlockingAudioRef.current) return;
+      const eff = computeEffectiveDuration(audio.duration, expectedDurationRef.current);
+      if (eff > 0) setDuration(eff);
+      updateMediaSessionPosition(audio, eff);
+    };
+
     audio.ontimeupdate = () => {
       const cur = audio.currentTime;
       lastProgressAtRef.current = performance.now();
       lastProgressTimeRef.current = cur;
       setCurrentTime(cur);
-      updateMediaSessionPosition(audio);
+      updateMediaSessionPosition(
+        audio,
+        computeEffectiveDuration(audio.duration, expectedDurationRef.current)
+      );
 
       // Realtime lyric line sync
       const lines = parsedLyricsRef.current;
@@ -542,13 +602,12 @@ export default function App() {
           miniVideoRef.current.currentTime = cur;
         }
       }
+
+      maybeFinishInflatedTrack(0.25);
     };
 
-    audio.onloadedmetadata = () => {
-      if (unlockingAudioRef.current) return;
-      setDuration(audio.duration);
-      updateMediaSessionPosition(audio);
-    };
+    audio.onloadedmetadata = syncEffectiveDuration;
+    audio.ondurationchange = syncEffectiveDuration;
 
     // Keep React state in sync when playback is toggled from the lock screen / headset controls
     audio.onplay = () => {
@@ -578,7 +637,7 @@ export default function App() {
     };
 
     audio.onended = () => {
-      handleNextRef.current();
+      handleTrackEnded();
     };
 
     // Pemulihan jeda tak terduga: coba play() lagi setelah jeda singkat, hanya
@@ -651,8 +710,13 @@ export default function App() {
       registerHandler("seekto", (details) => {
         const target = details.seekTime;
         if (typeof target === "number" && audioRef.current) {
-          audioRef.current.currentTime = target;
-          updateMediaSessionPosition(audioRef.current);
+          const eff = computeEffectiveDuration(
+            audioRef.current.duration,
+            expectedDurationRef.current
+          );
+          const clamped = eff > 0 ? Math.min(Math.max(target, 0), eff) : target;
+          audioRef.current.currentTime = clamped;
+          updateMediaSessionPosition(audioRef.current, eff);
         }
       });
     }
@@ -729,6 +793,9 @@ export default function App() {
       const a = audioRef.current;
       if (!a || a.paused || a.ended) return;
       if (loadingStreamRef.current || recoveringRef.current || unlockingAudioRef.current) return;
+      // Jangan muat ulang stream bila timeline sudah di ujung asli lagu (durasi
+      // yang dilaporkan engine digandakan): itu akhir lagu, bukan stall.
+      if (maybeFinishInflatedTrack(1.0)) return;
       if (a.readyState < 3 && performance.now() - lastProgressAtRef.current > 15000) {
         lastProgressAtRef.current = performance.now();
         handleAudioErrorRef.current();
@@ -760,6 +827,7 @@ export default function App() {
       audio.onended = null;
       audio.ontimeupdate = null;
       audio.onloadedmetadata = null;
+      audio.ondurationchange = null;
       audio.onplay = null;
       audio.onplaying = null;
       audio.onseeking = null;
@@ -1257,13 +1325,21 @@ export default function App() {
       setCurrentStream(stream);
       unlockSrcRef.current = null;
       unlockingAudioRef.current = false;
+      const realDuration =
+        typeof stream.audio_duration === "number" && stream.audio_duration > 0
+          ? stream.audio_duration
+          : 0;
+      expectedDurationRef.current = realDuration;
+      trackEndHandledRef.current = false;
+      if (realDuration > 0) setDuration(realDuration);
       audio.src = stream.audio_url;
 
       const resumeAt = opts?.resumeAt;
       if (resumeAt && resumeAt > 0.5) {
         const seekOnce = () => {
           try {
-            if (!isFinite(audio.duration) || resumeAt < audio.duration - 1) {
+            const limit = realDuration > 0 ? realDuration : audio.duration;
+            if (!isFinite(limit) || resumeAt < limit - 1) {
               audio.currentTime = resumeAt;
               lastProgressTimeRef.current = resumeAt;
             }
@@ -1463,6 +1539,19 @@ export default function App() {
       setIsPlaying(false);
     } else {
       if (audioRef.current.src) {
+        // Kalau lagu sebelumnya berhenti di akhir antrean (repeat off) pada kasus
+        // durasi tergandakan, tombol putar memulai ulang lagu itu dari awal.
+        if (trackEndHandledRef.current && !loadingStreamRef.current) {
+          const eff = computeEffectiveDuration(
+            audioRef.current.duration,
+            expectedDurationRef.current
+          );
+          if (eff > 0 && audioRef.current.currentTime >= eff - 1.5) {
+            audioRef.current.currentTime = 0;
+            setCurrentTime(0);
+          }
+          trackEndHandledRef.current = false;
+        }
         wantPlayingRef.current = true;
         lastProgressAtRef.current = performance.now();
         const p = audioRef.current.play();
@@ -1524,6 +1613,7 @@ export default function App() {
 
     if (repeatMode === "one" && audioRef.current) {
       wantPlayingRef.current = true;
+      trackEndHandledRef.current = false;
       audioRef.current.currentTime = 0;
       lastProgressAtRef.current = performance.now();
       const p = audioRef.current.play();
@@ -1549,6 +1639,9 @@ export default function App() {
         nextIdx = 0;
       } else {
         wantPlayingRef.current = false;
+        // Hentikan juga elemen audio: pada kasus durasi tergandakan (iOS) audio
+        // masih berjalan di keheningan saat akhir asli terdeteksi.
+        audioRef.current?.pause();
         setIsPlaying(false);
         return;
       }
@@ -1564,7 +1657,9 @@ export default function App() {
     if (!audioRef.current || queue.length === 0) return;
 
     if (audioRef.current.currentTime > 3) {
+      trackEndHandledRef.current = false;
       audioRef.current.currentTime = 0;
+      setCurrentTime(0);
       return;
     }
 
@@ -1580,7 +1675,8 @@ export default function App() {
   handlePreviousRef.current = handlePrevious;
 
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const time = parseFloat(e.target.value);
+    const raw = parseFloat(e.target.value);
+    const time = duration > 0 ? Math.min(Math.max(raw, 0), duration) : raw;
     setCurrentTime(time);
     if (audioRef.current) {
       audioRef.current.currentTime = time;

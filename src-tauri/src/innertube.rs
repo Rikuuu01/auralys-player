@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+﻿use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -17,6 +17,11 @@ pub struct StreamInfo {
     pub mime_type: String,
     pub bitrate: u64,
     pub content_length: u64,
+    /// Durasi asli stream (ms) dari katalog InnerTube / parameter `dur` URL googlevideo.
+    /// 0 kalau tidak diketahui. Dipakai untuk mengoreksi durasi yang dilaporkan AVFoundation
+    /// di iOS (fMP4 googlevideo terbaca 2x panjang aslinya).
+    #[serde(default)]
+    pub duration_ms: u64,
     /// User-Agent milik client InnerTube yang menghasilkan URL ini (harus dipakai saat fetch ke googlevideo).
     #[serde(default)]
     pub user_agent: String,
@@ -283,7 +288,7 @@ pub async fn search_music(query: &str) -> Result<Vec<Song>, String> {
                     if let Some(runs) = flex[1].pointer("/musicResponsiveListItemFlexColumnRenderer/text/runs").and_then(|v| v.as_array()) {
                         for run in runs {
                             if let Some(txt) = run.get("text").and_then(|t| t.as_str()) {
-                                if txt.trim() == "•" || txt.trim() == "|" {
+                                if txt.trim() == "â€¢" || txt.trim() == "|" {
                                     break;
                                 }
                                 artist.push_str(txt);
@@ -567,6 +572,34 @@ pub async fn fetch_player_json(video_id: &str) -> Result<(serde_json::Value, Str
     ))
 }
 
+/// Durasi asli format (ms): utamakan `approxDurationMs` / `durationMs` dari katalog,
+/// fallback ke parameter `dur=<detik>` pada URL googlevideo.
+fn extract_duration_ms(format: &serde_json::Value, url: &str) -> u64 {
+    for key in ["approxDurationMs", "durationMs"] {
+        if let Some(v) = format.get(key) {
+            let parsed = v
+                .as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()));
+            if let Some(ms) = parsed {
+                if ms > 0 {
+                    return ms;
+                }
+            }
+        }
+    }
+    let query = url.split('?').nth(1).unwrap_or("");
+    for param in query.split('&') {
+        if let Some(val) = param.strip_prefix("dur=") {
+            if let Ok(secs) = val.parse::<f64>() {
+                if secs > 0.0 {
+                    return (secs * 1000.0).round() as u64;
+                }
+            }
+        }
+    }
+    0
+}
+
 pub fn parse_stream_formats(
     json: &serde_json::Value,
     user_agent: &str,
@@ -608,6 +641,7 @@ pub fn parse_stream_formats(
             mime_type: mime.to_string(),
             bitrate,
             content_length,
+            duration_ms: extract_duration_ms(&f, url),
             user_agent: user_agent.to_string(),
         };
 
@@ -710,6 +744,7 @@ pub async fn fetch_video_format(video_id: &str) -> Option<StreamInfo> {
             mime_type: mime.to_string(),
             bitrate,
             content_length,
+            duration_ms: extract_duration_ms(&f, url),
             user_agent: user_agent.clone(),
         };
 
@@ -911,7 +946,7 @@ pub async fn get_radio_queue(video_id: &str) -> Result<Vec<Song>, String> {
                 for run in runs {
                     if let Some(txt) = run.get("text").and_then(|t| t.as_str()) {
                         let t = txt.trim();
-                        if t == "•" || t == "|" {
+                        if t == "â€¢" || t == "|" {
                             break;
                         }
                         artist.push_str(txt);
