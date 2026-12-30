@@ -6,7 +6,9 @@
  *    main.mm, so music keeps playing when the iPhone is locked or the app is
  *    in the background (combined with UIBackgroundModes=audio from
  *    src-tauri/Info.ios.plist).
- * 2. Regenerates the iOS AppIcon PNGs from src-tauri/icons/icon.png using the
+ * 2. Adds `AVFoundation.framework` to the generated project.yml (needed to
+ *    link AVAudioSession) and regenerates the Xcode project with xcodegen.
+ * 3. Regenerates the iOS AppIcon PNGs from src-tauri/icons/icon.png using the
  *    built-in macOS `sips` tool (otherwise the Tauri template logo is used).
  *
  * The script is idempotent and only touches the generated project under
@@ -82,6 +84,52 @@ function patchAudioSession() {
   }
 }
 
+function patchXcodeProjectFrameworks() {
+  const projectYml = path.join(genAppleDir, "project.yml");
+  if (!fs.existsSync(projectYml)) {
+    throw new Error(
+      `Expected the generated XcodeGen spec at ${projectYml}. Run \`npx tauri ios init\` first.`
+    );
+  }
+
+  let yml = fs.readFileSync(projectYml, "utf8");
+  const alreadyLinked = /^\s*-\s*sdk:\s*AVFoundation\.framework\s*$/m.test(yml);
+
+  if (!alreadyLinked) {
+    // Add AVFoundation next to the other linked system frameworks listed under
+    // target.<app>_iOS.dependencies (Tauri's template always links WebKit.framework).
+    const anchor = /^([ \t]*)-\s*sdk:\s*(?:WebKit|UIKit)\.framework[ \t]*$/m;
+    const match = anchor.exec(yml);
+    if (!match) {
+      throw new Error(
+        `Could not find the WebKit/UIKit framework entry in ${projectYml}; ` +
+          "the Tauri iOS template layout probably changed. Update scripts/ios-patch.mjs."
+      );
+    }
+    const indent = match[1];
+    yml = yml.replace(
+      anchor,
+      (line) => `${line}\n${indent}- sdk: AVFoundation.framework`
+    );
+    fs.writeFileSync(projectYml, yml);
+    console.log("[ios-patch] Added AVFoundation.framework to project.yml");
+  } else {
+    console.log("[ios-patch] AVFoundation.framework already present in project.yml");
+  }
+
+  // The build step runs xcodebuild on the existing .xcodeproj, so regenerate it
+  // from the patched spec. xcodegen only exists on the macOS runner.
+  if (process.platform !== "darwin") {
+    console.log("[ios-patch] Skipping xcodegen regeneration (not macOS).");
+    return;
+  }
+  execFileSync("xcodegen", ["generate", "--spec", "project.yml"], {
+    cwd: genAppleDir,
+    stdio: "inherit",
+  });
+  console.log("[ios-patch] Regenerated Xcode project with AVFoundation linked");
+}
+
 function parseIconPixelSize(fileName) {
   // AppIcon-20x20@2x.png | AppIcon-20x20@2x-1.png | AppIcon-83.5x83.5@2x.png | AppIcon-512@2x.png
   const match = /^AppIcon-(\d+(?:\.\d+)?)(?:x(\d+(?:\.\d+)?))?@(\d+(?:\.\d+)?)x(?:-\d+)?\.png$/.exec(fileName);
@@ -132,5 +180,6 @@ function regenerateAppIcons() {
 }
 
 patchAudioSession();
+patchXcodeProjectFrameworks();
 regenerateAppIcons();
 console.log("[ios-patch] Done.");

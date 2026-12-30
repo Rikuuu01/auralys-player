@@ -19,7 +19,7 @@ Windows (kode + git)  →  GitHub Actions (runner macOS milik GitHub)  →  arti
 |---|---|
 | `.github/workflows/ios-build.yml` | Workflow GitHub Actions: init project iOS, build `.ipa` unsigned, upload sebagai artifact |
 | `src-tauri/Info.ios.plist` | Konfigurasi iOS: nama aplikasi di home screen, `UIBackgroundModes: audio`, izin ATS untuk proxy lokal `127.0.0.1` |
-| `scripts/ios-patch.mjs` | Dipanggil workflow setelah `tauri ios init`: mengatur `AVAudioSession` kategori `playback` di `main.mm` (agar musik jalan saat layar terkunci) dan mengganti ikon iOS dari `src-tauri/icons/icon.png` |
+| `scripts/ios-patch.mjs` | Dipanggil workflow setelah `tauri ios init`: mengatur `AVAudioSession` kategori `playback` di `main.mm` (agar musik jalan saat layar terkunci), menambahkan `AVFoundation.framework` ke `project.yml` lalu regenerate project Xcode via `xcodegen`, dan mengganti ikon iOS dari `src-tauri/icons/icon.png` |
 | `src-tauri/Cargo.toml` | `crate-type` ditambah `staticlib` + `cdylib` (syarat build mobile Tauri) |
 | `src/App.tsx` | Integrasi **Media Session API** (metadata + tombol play/pause/next/prev/seek di lock screen), dan penyesuaian volume untuk iOS (iOS mengabaikan `audio.volume`, jadi slider volume disembunyikan dan mute memakai flag `muted`) |
 | `index.html` | `viewport-fit=cover` untuk layar ber-notch |
