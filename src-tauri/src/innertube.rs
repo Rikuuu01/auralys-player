@@ -89,7 +89,8 @@ fn set_cached_visitor_id(id: String) {
 
 pub async fn fetch_fresh_visitor_id() -> Option<String> {
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(6))
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(8))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
 
@@ -105,19 +106,22 @@ pub async fn fetch_fresh_visitor_id() -> Option<String> {
         "query": "top hits"
     });
 
-    if let Ok(resp) = client
-        .post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
-        .header("Content-Type", "application/json")
-        .header("User-Agent", USER_AGENT_WEB)
-        .json(&body)
-        .send()
-        .await
-    {
-        if let Ok(json) = resp.json::<serde_json::Value>().await {
-            if let Some(vid) = json.pointer("/responseContext/visitorData").and_then(|v| v.as_str()) {
-                let s = vid.to_string();
-                set_cached_visitor_id(s.clone());
-                return Some(s);
+    // Koneksi seluler pertama kadang lambat / gagal sementara; coba dua kali.
+    for _ in 0..2 {
+        if let Ok(resp) = client
+            .post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+            .header("Content-Type", "application/json")
+            .header("User-Agent", USER_AGENT_WEB)
+            .json(&body)
+            .send()
+            .await
+        {
+            if let Ok(json) = resp.json::<serde_json::Value>().await {
+                if let Some(vid) = json.pointer("/responseContext/visitorData").and_then(|v| v.as_str()) {
+                    let s = vid.to_string();
+                    set_cached_visitor_id(s.clone());
+                    return Some(s);
+                }
             }
         }
     }
@@ -520,12 +524,64 @@ async fn request_player_json(
         .map_err(|e| format!("JSON parse error: {}", e))
 }
 
+/// Cek apakah URL googlevideo benar-benar bisa menyajikan byte yang diminta.
+/// Penting: sebagian client (mis. IOS / ANDROID_VR tanpa PO token) mengembalikan
+/// playabilityStatus "OK" + URL, tetapi googlevideo hanya melayani ~1 MB pertama
+/// dan menolak (HTTP 403) range di bagian akhir lagu. Kalau URL seperti itu dipilih,
+/// <audio> di WebView akan gagal dengan "no supported source was found".
+async fn probe_stream_range(
+    client: &reqwest::Client,
+    info: &StreamInfo,
+    range: &str,
+) -> Result<(), String> {
+    let user_agent = if info.user_agent.is_empty() {
+        USER_AGENT_VISIONOS
+    } else {
+        info.user_agent.as_str()
+    };
+    let resp = client
+        .get(&info.url)
+        .header("User-Agent", user_agent)
+        .header("Range", range)
+        .send()
+        .await
+        .map_err(|e| format!("probe error: {}", e))?;
+    let status = resp.status();
+    if status.is_success() {
+        Ok(())
+    } else {
+        Err(format!("HTTP {}", status.as_u16()))
+    }
+}
+
+/// Verifikasi awal + akhir file bisa diakses (bounded range, bukan `bytes=0-`
+/// karena sebagian URL menolak range terbuka).
+async fn verify_stream_url(client: &reqwest::Client, info: &StreamInfo) -> Result<(), String> {
+    if info.url.is_empty() {
+        return Err("URL stream kosong".to_string());
+    }
+    let tail_range = if info.content_length > 0 {
+        let tail_start = info.content_length.saturating_sub(65_536);
+        format!("bytes={}-{}", tail_start, info.content_length - 1)
+    } else {
+        "bytes=0-65535".to_string()
+    };
+    let (head, tail) = tokio::join!(
+        probe_stream_range(client, info, "bytes=0-1023"),
+        probe_stream_range(client, info, &tail_range),
+    );
+    head?;
+    tail?;
+    Ok(())
+}
+
 /// Ambil player JSON dari YouTube dengan fallback multi-client + refresh visitor id.
 /// Mengembalikan JSON beserta User-Agent client yang berhasil (dibutuhkan proxy).
+/// Setiap kandidat diverifikasi dulu URL-nya (awal + akhir file) sebelum dipilih.
 pub async fn fetch_player_json(video_id: &str) -> Result<(serde_json::Value, String), String> {
     let client = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(8))
+        .connect_timeout(std::time::Duration::from_secs(6))
+        .timeout(std::time::Duration::from_secs(12))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
 
@@ -546,8 +602,17 @@ pub async fn fetch_player_json(video_id: &str) -> Result<(serde_json::Value, Str
     // Pass 0: pakai visitor id yang ada. Pass 1: paksa visitor id baru lalu ulangi semua client.
     for pass in 0..2 {
         if pass == 1 {
-            match fetch_fresh_visitor_id().await {
-                Some(fresh) => visitor = Some(fresh),
+            // Visitor id kadaluarsa adalah penyebab umum VISIONOS ditolak; coba
+            // ambil yang baru beberapa kali sebelum menyerah.
+            let mut fresh = None;
+            for _ in 0..2 {
+                if let Some(v) = fetch_fresh_visitor_id().await {
+                    fresh = Some(v);
+                    break;
+                }
+            }
+            match fresh {
+                Some(v) => visitor = Some(v),
                 None => break,
             }
         }
@@ -564,9 +629,37 @@ pub async fn fetch_player_json(video_id: &str) -> Result<(serde_json::Value, Str
                         .and_then(|v| v.as_str())
                         .unwrap_or("UNKNOWN");
                     let ua = spec.user_agent.to_string();
-                    if status == "OK" && parse_stream_formats(&json, &ua).is_ok() {
-                        LAST_GOOD_PLAYER_CLIENT.store(idx, Ordering::Relaxed);
-                        return Ok((json, ua));
+                    if status == "OK" {
+                        match parse_stream_formats(&json, &ua) {
+                            Ok((audio, _, _, _, _)) => {
+                                match verify_stream_url(&client, &audio).await {
+                                    Ok(()) => {
+                                        LAST_GOOD_PLAYER_CLIENT.store(idx, Ordering::Relaxed);
+                                        return Ok((json, ua));
+                                    }
+                                    Err(e) => {
+                                        // Client ini "OK" tapi URL-nya tidak bisa dipakai penuh.
+                                        // Ulangi dengan visitor baru (pass 1) bila masih pass 0.
+                                        transient_or_auth_failure = true;
+                                        push_error(
+                                            format!("{}: stream tidak dapat dipakai ({})", spec.name, e),
+                                            &mut unique_errors,
+                                            &mut seen_errors,
+                                        );
+                                        continue;
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                transient_or_auth_failure = true;
+                                push_error(
+                                    format!("{}: {}", spec.name, e),
+                                    &mut unique_errors,
+                                    &mut seen_errors,
+                                );
+                                continue;
+                            }
+                        }
                     }
                     let reason = json
                         .pointer("/playabilityStatus/reason")

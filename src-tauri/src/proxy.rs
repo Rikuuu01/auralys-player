@@ -305,14 +305,61 @@ async fn handle_client(mut socket: TcpStream) {
     let mut range_header_val: Option<String> = None;
     for line in req_str.lines() {
         if line.to_ascii_lowercase().starts_with("range:") {
-            if let Some(val) = line.split(':').nth(1) {
+            if let Some((_, val)) = line.split_once(':') {
                 range_header_val = Some(val.trim().to_string());
             }
             break;
         }
     }
 
-    let range_to_send = range_header_val.unwrap_or_else(|| "bytes=0-".to_string());
+    // Tentukan byte range yang diminta client. Ke upstream selalu kirim range
+    // tertutup (`bytes=start-end`): sebagian URL googlevideo menolak range terbuka
+    // (`bytes=0-`) atau range sangat besar dengan HTTP 403. Untuk request tanpa
+    // Range, client tetap dijawab 200 OK (bukan 206) meski upstream diambil
+    // memakai range tertutup 0..len-1.
+    let total_len = stream_info.content_length;
+    let mut resp_status_code: u16 = 200;
+    let mut resp_status_reason = "OK";
+    let mut resp_content_range: Option<String> = None;
+    let mut resp_content_length: Option<u64> = None;
+    let mut upstream_range: Option<String> = None;
+    let mut known_length_response = false;
+
+    if total_len > 0 {
+        if let Some(ref raw_range) = range_header_val {
+            match parse_byte_range(raw_range, total_len) {
+                Some((start, end)) => {
+                    resp_status_code = 206;
+                    resp_status_reason = "Partial Content";
+                    resp_content_range = Some(format!("bytes {}-{}/{}", start, end, total_len));
+                    resp_content_length = Some(end - start + 1);
+                    upstream_range = Some(format!("bytes={}-{}", start, end));
+                    known_length_response = true;
+                }
+                None => {
+                    let resp = format!(
+                        "HTTP/1.1 416 Range Not Satisfiable\r\n\
+                        Content-Range: bytes */{}\r\n\
+                        Content-Length: 0\r\n\
+                        Access-Control-Allow-Origin: *\r\n\
+                        Connection: close\r\n\r\n",
+                        total_len
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    return;
+                }
+            }
+        } else {
+            resp_content_length = Some(total_len);
+            upstream_range = Some(format!("bytes=0-{}", total_len - 1));
+            known_length_response = true;
+        }
+    } else if let Some(ref raw_range) = range_header_val {
+        // Panjang tidak diketahui: teruskan range client apa adanya.
+        resp_status_code = 206;
+        resp_status_reason = "Partial Content";
+        upstream_range = Some(raw_range.clone());
+    }
 
     let mut upstream_resp: Option<reqwest::Response> = None;
     let mut last_error: Option<String> = None;
@@ -350,9 +397,10 @@ async fn handle_client(mut socket: TcpStream) {
         } else {
             info.user_agent.as_str()
         };
-        req = req
-            .header("User-Agent", user_agent)
-            .header("Range", &range_to_send);
+        req = req.header("User-Agent", user_agent);
+        if let Some(ref range) = upstream_range {
+            req = req.header("Range", range);
+        }
 
         match req.send().await {
             Ok(resp) => {
@@ -388,26 +436,43 @@ async fn handle_client(mut socket: TcpStream) {
         }
     };
 
-    let status = upstream_resp.status();
-    let status_code = status.as_u16();
-    let status_reason = status.canonical_reason().unwrap_or("OK");
+    let upstream_status = upstream_resp.status();
+    let upstream_ok = upstream_status.is_success();
 
     let fallback_mime = if stream_type == "video" { "video/mp4" } else { "audio/mp4" };
     let content_type = upstream_resp
         .headers()
         .get("Content-Type")
         .and_then(|v| v.to_str().ok())
-        .unwrap_or(fallback_mime);
+        .unwrap_or(fallback_mime)
+        .to_string();
 
-    let content_length = upstream_resp
-        .headers()
-        .get("Content-Length")
-        .and_then(|v| v.to_str().ok());
-
-    let content_range = upstream_resp
-        .headers()
-        .get("Content-Range")
-        .and_then(|v| v.to_str().ok());
+    let (status_code, status_reason, content_length, content_range) =
+        if upstream_ok && known_length_response {
+            (
+                resp_status_code,
+                resp_status_reason.to_string(),
+                resp_content_length,
+                resp_content_range,
+            )
+        } else {
+            let parsed_length = upstream_resp
+                .headers()
+                .get("Content-Length")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<u64>().ok());
+            let upstream_range_hdr = upstream_resp
+                .headers()
+                .get("Content-Range")
+                .and_then(|v| v.to_str().ok())
+                .map(|v| v.to_string());
+            (
+                upstream_status.as_u16(),
+                upstream_status.canonical_reason().unwrap_or("OK").to_string(),
+                parsed_length,
+                upstream_range_hdr,
+            )
+        };
 
     let mut response_headers = format!(
         "HTTP/1.1 {} {}\r\n\
@@ -420,19 +485,14 @@ async fn handle_client(mut socket: TcpStream) {
         status_code, status_reason, content_type
     );
 
-    let has_content_length = content_length.is_some();
     if let Some(cl) = content_length {
         response_headers.push_str(&format!("Content-Length: {}\r\n", cl));
     }
     if let Some(cr) = content_range {
         response_headers.push_str(&format!("Content-Range: {}\r\n", cr));
     }
-    // Tanpa Content-Length, akhir body ditandai dengan menutup koneksi.
-    if has_content_length {
-        response_headers.push_str("Connection: keep-alive\r\n\r\n");
-    } else {
-        response_headers.push_str("Connection: close\r\n\r\n");
-    }
+    // Satu koneksi hanya melayani satu request lalu ditutup; jangan klaim keep-alive.
+    response_headers.push_str("Connection: close\r\n\r\n");
 
     if socket.write_all(response_headers.as_bytes()).await.is_err() {
         return;
@@ -461,3 +521,55 @@ async fn handle_client(mut socket: TcpStream) {
     }
     let _ = socket.shutdown().await;
 }
+
+/// Parse satu range `bytes=start-end`, `bytes=start-`, atau `bytes=-suffix`
+/// terhadap total panjang file. Mengembalikan (start, end) inklusif.
+fn parse_byte_range(header: &str, total: u64) -> Option<(u64, u64)> {
+    if total == 0 {
+        return None;
+    }
+    let spec = header.trim().strip_prefix("bytes=")?;
+    let spec = spec.split(',').next()?.trim();
+    let (start_s, end_s) = spec.split_once('-')?;
+    let start_s = start_s.trim();
+    let end_s = end_s.trim();
+    if start_s.is_empty() {
+        let suffix: u64 = end_s.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total.saturating_sub(suffix);
+        Some((start, total - 1))
+    } else {
+        let start: u64 = start_s.parse().ok()?;
+        if start >= total {
+            return None;
+        }
+        let end = if end_s.is_empty() {
+            total - 1
+        } else {
+            end_s.parse::<u64>().ok()?.min(total - 1)
+        };
+        if end < start {
+            return None;
+        }
+        Some((start, end))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_byte_range;
+
+    #[test]
+    fn parses_byte_ranges() {
+        assert_eq!(parse_byte_range("bytes=0-", 100), Some((0, 99)));
+        assert_eq!(parse_byte_range("bytes=0-9", 100), Some((0, 9)));
+        assert_eq!(parse_byte_range("bytes=90-200", 100), Some((90, 99)));
+        assert_eq!(parse_byte_range("bytes=-10", 100), Some((90, 99)));
+        assert_eq!(parse_byte_range("bytes=100-", 100), None);
+        assert_eq!(parse_byte_range("bytes=5-4", 100), None);
+        assert_eq!(parse_byte_range("items=0-1", 100), None);
+    }
+}
+
