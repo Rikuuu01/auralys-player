@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Play,
@@ -28,6 +28,10 @@ import {
   Mic2,
   AlignLeft,
   Sparkles,
+  TrendingUp,
+  History,
+  Clock,
+  Trash2,
   Infinity as InfinityIcon,
 } from "lucide-react";
 import "./App.css";
@@ -251,6 +255,80 @@ const handleImageError = (e: React.SyntheticEvent<HTMLImageElement, Event>, orig
   img.src = FALLBACK_ART_SVG;
 };
 
+// ===== Local library: frequently played songs & search history =====
+interface SearchHistoryItem {
+  query: string;
+  at: number;
+}
+
+interface PlayStat {
+  song: Song;
+  count: number;
+  lastPlayed: number;
+}
+
+const SEARCH_HISTORY_KEY = "auralys_search_history_v1";
+const PLAY_STATS_KEY = "auralys_play_stats_v1";
+const MAX_SEARCH_HISTORY = 12;
+const MAX_PLAY_STATS = 200;
+const SHELF_LIMIT = 12;
+
+function loadSearchHistory(): SearchHistoryItem[] {
+  try {
+    const raw = localStorage.getItem(SEARCH_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is SearchHistoryItem =>
+          !!item && typeof item.query === "string" && item.query.trim().length > 0
+      )
+      .map((item) => ({
+        query: item.query.trim(),
+        at: typeof item.at === "number" ? item.at : 0,
+      }))
+      .slice(0, MAX_SEARCH_HISTORY);
+  } catch {
+    return [];
+  }
+}
+
+function loadPlayStats(): Record<string, PlayStat> {
+  try {
+    const raw = localStorage.getItem(PLAY_STATS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return {};
+    const result: Record<string, PlayStat> = {};
+    for (const [id, value] of Object.entries<any>(parsed)) {
+      const song = value?.song;
+      if (
+        song &&
+        typeof song.id === "string" &&
+        song.id === id &&
+        typeof song.title === "string" &&
+        typeof value.count === "number" &&
+        value.count > 0
+      ) {
+        result[id] = {
+          song: {
+            id: song.id,
+            title: song.title,
+            artist: typeof song.artist === "string" ? song.artist : "",
+            thumbnail: typeof song.thumbnail === "string" ? song.thumbnail : "",
+          },
+          count: Math.floor(value.count),
+          lastPlayed: typeof value.lastPlayed === "number" ? value.lastPlayed : 0,
+        };
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabType>("home");
   const [homeSongs, setHomeSongs] = useState<Song[]>(() => {
@@ -274,6 +352,9 @@ export default function App() {
   const [currentIndex, setCurrentIndex] = useState<number>(-1);
   const currentSong = currentIndex >= 0 && currentIndex < queue.length ? queue[currentIndex] : null;
   const [searchQuery, setSearchQuery] = useState("");
+  const [lastSearchQuery, setLastSearchQuery] = useState("");
+  const [searchHistory, setSearchHistory] = useState<SearchHistoryItem[]>(() => loadSearchHistory());
+  const [playStats, setPlayStats] = useState<Record<string, PlayStat>>(() => loadPlayStats());
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
@@ -328,10 +409,29 @@ export default function App() {
   const lastProgressTimeRef = useRef<number>(-1);
   const skipTimerRef = useRef<number | null>(null);
   const handleAudioErrorRef = useRef<() => void>(() => {});
+  const searchReqIdRef = useRef(0);
 
   currentSongRef.current = currentSong;
   queueRef.current = queue;
   playerModeRef.current = playerMode;
+
+  const topPlayed = useMemo<PlayStat[]>(
+    () =>
+      Object.values(playStats)
+        .filter((stat) => stat.count > 0)
+        .sort((a, b) => b.count - a.count || b.lastPlayed - a.lastPlayed)
+        .slice(0, SHELF_LIMIT),
+    [playStats]
+  );
+  const topPlayedSongs = useMemo(() => topPlayed.map((stat) => stat.song), [topPlayed]);
+  const recentlyPlayed = useMemo<PlayStat[]>(
+    () =>
+      Object.values(playStats)
+        .sort((a, b) => b.lastPlayed - a.lastPlayed)
+        .slice(0, SHELF_LIMIT),
+    [playStats]
+  );
+  const recentlyPlayedSongs = useMemo(() => recentlyPlayed.map((stat) => stat.song), [recentlyPlayed]);
 
   useEffect(() => {
     parsedLyricsRef.current = parsedLyrics;
@@ -840,22 +940,113 @@ export default function App() {
     }
   };
 
-  const handleSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!searchQuery.trim()) return;
+  const recordPlay = (song: Song) => {
+    setPlayStats((prev) => {
+      const existing = prev[song.id];
+      const next: Record<string, PlayStat> = {
+        ...prev,
+        [song.id]: {
+          song: {
+            id: song.id,
+            title: song.title,
+            artist: song.artist,
+            thumbnail: song.thumbnail,
+          },
+          count: (existing?.count || 0) + 1,
+          lastPlayed: Date.now(),
+        },
+      };
+      const entries = Object.entries(next);
+      if (entries.length > MAX_PLAY_STATS) {
+        entries.sort((a, b) => a[1].lastPlayed - b[1].lastPlayed);
+        for (const [id] of entries.slice(0, entries.length - MAX_PLAY_STATS)) {
+          delete next[id];
+        }
+      }
+      try {
+        localStorage.setItem(PLAY_STATS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore localStorage quota
+      }
+      return next;
+    });
+  };
 
+  const addSearchHistory = (rawQuery: string) => {
+    const q = rawQuery.trim().replace(/\s+/g, " ");
+    if (!q) return;
+    setSearchHistory((prev) => {
+      const deduped = prev.filter((item) => item.query.toLowerCase() !== q.toLowerCase());
+      const next = [{ query: q, at: Date.now() }, ...deduped].slice(0, MAX_SEARCH_HISTORY);
+      try {
+        localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(next));
+      } catch {
+        // ignore localStorage quota
+      }
+      return next;
+    });
+  };
+
+  const removeSearchHistory = (query: string) => {
+    setSearchHistory((prev) => {
+      const next = prev.filter((item) => item.query !== query);
+      try {
+        localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const clearSearchHistory = () => {
+    setSearchHistory([]);
+    try {
+      localStorage.removeItem(SEARCH_HISTORY_KEY);
+    } catch {
+      // ignore
+    }
+  };
+
+  const runSearch = async (rawQuery: string) => {
+    const q = rawQuery.trim();
+    if (!q) return;
+
+    const reqId = ++searchReqIdRef.current;
+    setSearchQuery(q);
+    setLastSearchQuery(q);
+    setSearchResults([]);
     setIsSearching(true);
     setActiveTab("search");
     try {
-      const results: Song[] = await invoke("search_music", { query: searchQuery });
+      const results: Song[] = await invoke("search_music", { query: q });
+      if (reqId !== searchReqIdRef.current) return;
       const hdResults = results.map((s) => ({ ...s, thumbnail: getHdThumbnail(s.thumbnail) }));
       setSearchResults(hdResults);
+      addSearchHistory(q);
     } catch (err) {
+      if (reqId !== searchReqIdRef.current) return;
       console.error("Search error:", err);
+      setLastSearchQuery("");
       setErrorMessage(String(err));
     } finally {
-      setIsSearching(false);
+      if (reqId === searchReqIdRef.current) {
+        setIsSearching(false);
+      }
     }
+  };
+
+  const handleSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runSearch(searchQuery);
+  };
+
+  const clearSearchInput = () => {
+    searchReqIdRef.current++;
+    setSearchQuery("");
+    setSearchResults([]);
+    setLastSearchQuery("");
+    setIsSearching(false);
   };
 
   const fetchGenreAutoplay = async (
@@ -1124,7 +1315,9 @@ export default function App() {
 
     setIsPlaying(false);
     const res = await loadAndPlay(song);
-    if (res === "failed") {
+    if (res === "ok") {
+      recordPlay(song);
+    } else if (res === "failed") {
       void handlePlaybackFailure();
     }
   };
@@ -1318,6 +1511,49 @@ export default function App() {
     return `${m}:${s < 10 ? "0" : ""}${s}`;
   };
 
+  const greeting = (() => {
+    const hour = new Date().getHours();
+    if (hour >= 4 && hour < 11) return "Selamat pagi";
+    if (hour >= 11 && hour < 15) return "Selamat siang";
+    if (hour >= 15 && hour < 18) return "Selamat sore";
+    return "Selamat malam";
+  })();
+
+  const renderSongCard = (
+    song: Song,
+    list: Song[],
+    idx: number,
+    keyPrefix: string,
+    badge?: string
+  ) => (
+    <div
+      key={`${keyPrefix}-${song.id}-${idx}`}
+      className={`song-card shelf-card ${currentSong?.id === song.id ? "active" : ""}`}
+      onClick={() => playSong(song, list, idx)}
+    >
+      <div className="card-thumb-wrapper">
+        <img
+          src={getHdThumbnail(song.thumbnail)}
+          alt={song.title}
+          className="card-thumb"
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={(e) => handleImageError(e, song.thumbnail)}
+        />
+        {badge && <span className="shelf-badge">{badge}</span>}
+        <div className="card-play-overlay">
+          <div className="play-circle-btn">
+            <Play size={18} fill="#fff" />
+          </div>
+        </div>
+      </div>
+      <div className="card-info">
+        <span className="card-title" title={song.title}>{song.title}</span>
+        <span className="card-artist" title={song.artist}>{song.artist}</span>
+      </div>
+    </div>
+  );
+
   return (
     <div className="app-container">
       {/* Toast Notification Banner */}
@@ -1377,7 +1613,18 @@ export default function App() {
               className="search-input"
               placeholder="Cari lagu, artis, atau album..."
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                const value = e.target.value;
+                setSearchQuery(value);
+                if (value.trim() === "" && (searchResults.length > 0 || lastSearchQuery || isSearching)) {
+                  clearSearchInput();
+                }
+              }}
+              onFocus={() => {
+                if (activeTab !== "search" && !lastSearchQuery && searchResults.length === 0) {
+                  setActiveTab("search");
+                }
+              }}
               enterKeyHint="search"
               autoComplete="off"
               autoCapitalize="none"
@@ -1385,6 +1632,16 @@ export default function App() {
               spellCheck={false}
             />
             {isSearching && <Loader2 size={16} className="spinner" color="var(--accent)" />}
+            {!isSearching && searchQuery.trim() !== "" && (
+              <button
+                type="button"
+                className="search-clear-btn"
+                aria-label="Hapus pencarian"
+                onClick={clearSearchInput}
+              >
+                <X size={14} />
+              </button>
+            )}
           </form>
 
           <div className="header-status">
@@ -1395,55 +1652,91 @@ export default function App() {
 
         {/* Home View */}
         {activeTab === "home" && (
-          <div className="view-container">
-            <div>
-              <h1 className="view-title">Rekomendasi Terpopuler</h1>
-              <p className="view-subtitle">Lagu-lagu pilihan dari YouTube Music untuk Anda</p>
+          <div className="view-container home-view">
+            <div className="home-greeting">
+              <h1 className="view-title">{greeting}</h1>
+              <p className="view-subtitle">Siap mendengarkan? Ini musik untukmu hari ini.</p>
             </div>
 
-            {isLoadingHome && homeSongs.length === 0 ? (
-              <div className="song-grid">
-                {Array.from({ length: 10 }).map((_, i) => (
-                  <div key={i} className="song-card skeleton-card">
-                    <div className="card-thumb-wrapper skeleton-thumb" />
-                    <div className="card-info">
-                      <div className="skeleton-line title" />
-                      <div className="skeleton-line artist" />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="song-grid">
-                {homeSongs.map((song, idx) => (
-                  <div
-                    key={`${song.id}-${idx}`}
-                    className="song-card"
-                    onClick={() => playSong(song, homeSongs, idx)}
-                  >
-                    <div className="card-thumb-wrapper">
-                      <img
-                        src={getHdThumbnail(song.thumbnail)}
-                        alt={song.title}
-                        className="card-thumb"
-                        loading="lazy"
-                        referrerPolicy="no-referrer"
-                        onError={(e) => handleImageError(e, song.thumbnail)}
-                      />
-                      <div className="card-play-overlay">
-                        <div className="play-circle-btn">
-                          <Play size={18} fill="#fff" />
-                        </div>
-                      </div>
-                    </div>
-                    <div className="card-info">
-                      <span className="card-title" title={song.title}>{song.title}</span>
-                      <span className="card-artist" title={song.artist}>{song.artist}</span>
-                    </div>
-                  </div>
-                ))}
+            {topPlayed.length === 0 && recentlyPlayed.length === 0 && (
+              <div className="home-empty-hint">
+                <Sparkles size={18} />
+                <span>Lagu yang sering kamu putar dan terakhir diputar akan muncul di sini.</span>
               </div>
             )}
+
+            {topPlayed.length > 0 && (
+              <section className="home-section">
+                <div className="section-head">
+                  <div>
+                    <h2 className="section-title">
+                      <TrendingUp size={18} />
+                      Sering Diputar
+                    </h2>
+                    <p className="section-subtitle">Lagu yang paling sering kamu putar</p>
+                  </div>
+                </div>
+                <div className="media-shelf">
+                  {topPlayed.map((stat, idx) =>
+                    renderSongCard(stat.song, topPlayedSongs, idx, "top", `${stat.count}×`)
+                  )}
+                </div>
+              </section>
+            )}
+
+            {recentlyPlayed.length > 0 && (
+              <section className="home-section">
+                <div className="section-head">
+                  <div>
+                    <h2 className="section-title">
+                      <History size={18} />
+                      Terakhir Diputar
+                    </h2>
+                    <p className="section-subtitle">Lanjutkan dari lagu yang terakhir kamu dengarkan</p>
+                  </div>
+                </div>
+                <div className="media-shelf">
+                  {recentlyPlayed.map((stat, idx) =>
+                    renderSongCard(stat.song, recentlyPlayedSongs, idx, "recent")
+                  )}
+                </div>
+              </section>
+            )}
+
+            <section className="home-section">
+              <div className="section-head">
+                <div>
+                  <h2 className="section-title">
+                    <Sparkles size={18} />
+                    Rekomendasi Untukmu
+                  </h2>
+                  <p className="section-subtitle">Pilihan lagu dari YouTube Music, diperbarui berkala</p>
+                </div>
+              </div>
+
+              {isLoadingHome && homeSongs.length === 0 ? (
+                <div className="media-shelf">
+                  {Array.from({ length: 8 }).map((_, i) => (
+                    <div key={i} className="song-card shelf-card skeleton-card">
+                      <div className="card-thumb-wrapper skeleton-thumb" />
+                      <div className="card-info">
+                        <div className="skeleton-line title" />
+                        <div className="skeleton-line artist" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : homeSongs.length > 0 ? (
+                <div className="media-shelf">
+                  {homeSongs.map((song, idx) => renderSongCard(song, homeSongs, idx, "rec"))}
+                </div>
+              ) : (
+                <div className="home-empty-hint">
+                  <AlertCircle size={18} />
+                  <span>Rekomendasi belum bisa dimuat. Periksa koneksi internet lalu buka lagi aplikasinya.</span>
+                </div>
+              )}
+            </section>
           </div>
         )}
 
@@ -1452,59 +1745,140 @@ export default function App() {
           <div className="view-container">
             <div>
               <h1 className="view-title">
-                {searchResults.length > 0 ? `Hasil Pencarian: "${searchQuery}"` : "Cari Musik"}
+                {lastSearchQuery ? `Hasil Pencarian: "${lastSearchQuery}"` : "Cari Musik"}
               </h1>
               <p className="view-subtitle">
-                {searchResults.length > 0
-                  ? `Ditemukan ${searchResults.length} lagu`
+                {isSearching
+                  ? `Mencari "${lastSearchQuery}"...`
+                  : lastSearchQuery
+                  ? searchResults.length > 0
+                    ? `Ditemukan ${searchResults.length} lagu`
+                    : `Tidak ada lagu yang cocok dengan "${lastSearchQuery}"`
                   : "Ketik judul lagu atau nama artis di kotak pencarian di atas"}
               </p>
             </div>
 
-            <div className="song-list">
-              {searchResults.map((song, idx) => (
-                <div
-                  key={`${song.id}-${idx}`}
-                  className={`song-row ${currentSong?.id === song.id ? "active" : ""}`}
-                  onClick={() => playSong(song, searchResults, idx)}
-                >
-                  <img
-                    src={getHdThumbnail(song.thumbnail)}
-                    alt={song.title}
-                    className="row-thumb"
-                    referrerPolicy="no-referrer"
-                    onError={(e) => handleImageError(e, song.thumbnail)}
-                  />
-                  <div className="row-info">
-                    <span className="row-title">{song.title}</span>
-                    <span className="row-artist">{song.artist}</span>
+            {isSearching ? (
+              <div className="song-list">
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <div key={i} className="song-row skeleton-card">
+                    <div className="skeleton-row-thumb" />
+                    <div className="row-info">
+                      <div className="skeleton-line title" />
+                      <div className="skeleton-line artist" />
+                    </div>
                   </div>
-                  <button
-                    className="control-btn"
-                    title="Tonton Video Musik HD"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      playSong(song, searchResults, idx, "video");
-                    }}
+                ))}
+              </div>
+            ) : searchResults.length > 0 ? (
+              <div className="song-list">
+                {searchResults.map((song, idx) => (
+                  <div
+                    key={`${song.id}-${idx}`}
+                    className={`song-row ${currentSong?.id === song.id ? "active" : ""}`}
+                    onClick={() => playSong(song, searchResults, idx)}
                   >
-                    <Film size={18} />
-                  </button>
-                  <button
-                    className="control-btn"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      toggleFavorite(song.id);
-                    }}
-                  >
-                    <Heart
-                      size={18}
-                      color={favorites.has(song.id) ? "var(--accent)" : "var(--text-muted)"}
-                      fill={favorites.has(song.id) ? "var(--accent)" : "none"}
+                    <img
+                      src={getHdThumbnail(song.thumbnail)}
+                      alt={song.title}
+                      className="row-thumb"
+                      referrerPolicy="no-referrer"
+                      onError={(e) => handleImageError(e, song.thumbnail)}
                     />
-                  </button>
+                    <div className="row-info">
+                      <span className="row-title">{song.title}</span>
+                      <span className="row-artist">{song.artist}</span>
+                    </div>
+                    <button
+                      className="control-btn"
+                      title="Tonton Video Musik HD"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        playSong(song, searchResults, idx, "video");
+                      }}
+                    >
+                      <Film size={18} />
+                    </button>
+                    <button
+                      className="control-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleFavorite(song.id);
+                      }}
+                    >
+                      <Heart
+                        size={18}
+                        color={favorites.has(song.id) ? "var(--accent)" : "var(--text-muted)"}
+                        fill={favorites.has(song.id) ? "var(--accent)" : "none"}
+                      />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : lastSearchQuery ? (
+              <div className="search-empty-state">
+                <Search size={22} />
+                <p>
+                  Tidak ada hasil untuk "{lastSearchQuery}". Coba kata kunci lain atau pilih dari
+                  pencarian terakhir di bawah.
+                </p>
+              </div>
+            ) : null}
+
+            {!isSearching && searchResults.length === 0 && (
+              <section className="search-history-section">
+                <div className="section-head">
+                  <div>
+                    <h2 className="section-title">
+                      <History size={18} />
+                      Pencarian Terakhir
+                    </h2>
+                    <p className="section-subtitle">Riwayat pencarian tersimpan di perangkat ini</p>
+                  </div>
+                  {searchHistory.length > 0 && (
+                    <button
+                      className="section-action"
+                      onClick={clearSearchHistory}
+                      title="Hapus semua riwayat pencarian"
+                    >
+                      <Trash2 size={13} />
+                      <span>Hapus</span>
+                    </button>
+                  )}
                 </div>
-              ))}
-            </div>
+                {searchHistory.length > 0 ? (
+                  <div className="search-history-list">
+                    {searchHistory.map((item) => (
+                      <div key={item.query} className="search-history-chip">
+                        <button
+                          className="chip-main"
+                          onClick={() => runSearch(item.query)}
+                          title={`Cari ulang: ${item.query}`}
+                        >
+                          <Clock size={14} />
+                          <span>{item.query}</span>
+                        </button>
+                        <button
+                          className="chip-remove"
+                          aria-label={`Hapus ${item.query}`}
+                          onClick={() => removeSearchHistory(item.query)}
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="home-empty-hint">
+                    <Clock size={18} />
+                    <span>
+                      Belum ada riwayat pencarian. Kata kunci yang kamu cari akan tersimpan otomatis
+                      di sini.
+                    </span>
+                  </div>
+                )}
+              </section>
+            )}
           </div>
         )}
 

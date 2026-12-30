@@ -6,12 +6,15 @@ Aplikasi pemutar musik desktop Windows kustom berbasis **Rust + React + Tauri v2
 
 ## Fitur yang Sudah Terimplementasi
 
-1. **Beranda (Home Recommendations)**:
-   - Menampilkan lagu-lagu rekomendasi / trending langsung dari YouTube Music secara otomatis saat aplikasi dibuka.
-   - Kartu album visual lengkap dengan cover artwork, judul, nama artis, dan tombol quick-play.
+1. **Beranda ala Spotify (Home Shelves)**:
+   - **Sering Diputar**: lagu yang paling sering diputar (dihitung otomatis dari riwayat putar di perangkat, dengan badge jumlah putaran).
+   - **Terakhir Diputar**: lagu yang terakhir diputar untuk lanjut mendengarkan.
+   - **Rekomendasi Untukmu**: rak lagu dari YouTube Music yang berganti suasana tiap 6 jam (gabungan dua seed pencarian + urutan diacak) sehingga tidak itu-itu saja.
+   - Semua riwayat putar disimpan lokal di `localStorage` (`auralys_play_stats_v1`).
 
-2. **Pencarian Musik Interaktif (Search)**:
+2. **Pencarian Musik Interaktif (Search) + Riwayat Pencarian**:
    - Pencarian real-time untuk judul lagu, artis, atau album.
+   - **Pencarian Terakhir**: kata kunci yang pernah dicari tersimpan otomatis (maks. 12, tanpa duplikat) di `localStorage` (`auralys_search_history_v1`); bisa diklik untuk mencari ulang, dihapus satu per satu, atau dihapus semua.
    - Hasil pencarian menampilkan daftar lagu dengan thumbnail, durasi, dan nama penyanyi.
    - Dukungan tombol favorit / suka (Heart).
 
@@ -28,7 +31,7 @@ Aplikasi pemutar musik desktop Windows kustom berbasis **Rust + React + Tauri v2
 
 5. **Rust Backend (InnerTube Extraction)**:
    - `search_music`: Query ke endpoint `https://music.youtube.com/youtubei/v1/search` (Client `WEB_REMIX`).
-   - `get_stream_url`: Ekstraksi stream audio langsung dari `https://www.youtube.com/youtubei/v1/player` (Client `ANDROID_VR`), menghasilkan URL audio HTTPS langsung (`googlevideo.com`) berformat AAC/Opus tanpa terkena throttling / cipher blocker.
+   - `get_stream_url`: Ekstraksi stream audio langsung dari `https://www.youtube.com/youtubei/v1/player` dengan fallback multi-client (`VISIONOS` → `ANDROID_VR` → `IOS`), menghasilkan URL audio HTTPS langsung (`googlevideo.com`) berformat AAC/Opus. Proxy lokal `127.0.0.1` meneruskan stream dengan retry URL segar bila token kedaluwarsa.
 
 ---
 

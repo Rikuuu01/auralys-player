@@ -753,7 +753,65 @@ pub async fn get_stream_url(video_id: &str) -> Result<StreamInfo, String> {
 }
 
 pub async fn get_home_recommendations() -> Result<Vec<Song>, String> {
-    search_music("Top Hits Global").await
+    // Beranda berganti suasana tiap 6 jam: gabungkan dua seed pencarian berbeda
+    // (satu utama + satu pelengkap) supaya daftar rekomendasi tidak itu-itu saja.
+    const QUERIES: &[&str] = &[
+        "Top Hits Global",
+        "Lagu Populer Indonesia",
+        "Trending Music Hits",
+        "Top Hits 2026",
+        "Lagu Indonesia Terbaru",
+        "Global Top 50 Songs",
+        "Pop Hits Playlist",
+        "Hits Indonesia 2026",
+    ];
+    let slot = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| (d.as_secs() / (6 * 60 * 60)) as usize)
+        .unwrap_or(0);
+    let first = QUERIES[slot % QUERIES.len()];
+    let second = QUERIES[(slot * 3 + 4) % QUERIES.len()];
+
+    let (a, b) = tokio::join!(search_music(first), search_music(second));
+    let mut songs = match a {
+        Ok(list) => list,
+        Err(e) => match &b {
+            Ok(list) => list.clone(),
+            Err(_) => return Err(e),
+        },
+    };
+
+    if let Ok(more) = b {
+        let mut seen_ids: std::collections::HashSet<String> =
+            songs.iter().map(|s| s.id.clone()).collect();
+        let mut seen_titles: std::collections::HashSet<String> = songs
+            .iter()
+            .map(|s| format!("{}:{}", s.title.to_lowercase(), s.artist.to_lowercase()))
+            .collect();
+        for s in more {
+            if songs.len() >= 30 {
+                break;
+            }
+            let key = format!("{}:{}", s.title.to_lowercase(), s.artist.to_lowercase());
+            if seen_ids.insert(s.id.clone()) && seen_titles.insert(key) {
+                songs.push(s);
+            }
+        }
+    }
+
+    // Acak urutan secara deterministik per slot 6 jam supaya tampilan tidak monoton.
+    let mut rng: u64 = (slot as u64)
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    for i in (1..songs.len()).rev() {
+        rng = rng
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let j = ((rng >> 33) as usize) % (i + 1);
+        songs.swap(i, j);
+    }
+
+    Ok(songs)
 }
 
 pub async fn get_radio_queue(video_id: &str) -> Result<Vec<Song>, String> {
