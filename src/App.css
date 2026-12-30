@@ -2918,6 +2918,28 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
     animation: none;
   }
 
+  /* Ringankan animasi blur/filter di HP (terutama iOS WKWebView) supaya pindah tab
+     Pemutar <-> Lirik <-> Antrean tidak membebani GPU dan membuat audio tersendat. */
+  .expanded-lyrics-layout.lyrics-activating,
+  .expanded-lyrics-layout.lyrics-activating .lyrics-sidebar,
+  .expanded-lyrics-layout.lyrics-activating .lyrics-stage,
+  .expanded-lyrics-layout.lyrics-activating .lyrics-provider-bar,
+  .expanded-lyrics-layout.lyrics-activating .lyrics-scroll-container .lyric-line.future {
+    animation: none;
+  }
+
+  .expanded-backdrop-tint.lyrics-mode {
+    animation: none;
+  }
+
+  .lyric-line,
+  .lyric-line.past,
+  .lyric-line.active {
+    filter: none;
+    will-change: auto;
+    transition: opacity 0.25s ease, transform 0.25s ease;
+  }
+
   .lyrics-sidebar-info {
     flex: 1 1 0;
     min-width: 0;

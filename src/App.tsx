@@ -198,6 +198,22 @@ const IS_IOS =
   (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
     (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
 
+// Android native bridge (injected by MainActivity through addJavascriptInterface).
+// Keeps a foreground service + media notification alive while music is loaded so
+// playback continues in the background, and forwards notification buttons to JS.
+interface AuralysNativeBridge {
+  setPlayback?: (playing: boolean, title: string, artist: string) => void;
+  stopPlayback?: () => void;
+}
+
+function getNativeBridge(): AuralysNativeBridge | null {
+  try {
+    return (window as unknown as { AuralysNative?: AuralysNativeBridge }).AuralysNative ?? null;
+  } catch {
+    return null;
+  }
+}
+
 // Push current playback position to the OS Now Playing / lock screen UI.
 function updateMediaSessionPosition(audio: HTMLAudioElement) {
   if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
@@ -410,6 +426,10 @@ export default function App() {
   const skipTimerRef = useRef<number | null>(null);
   const handleAudioErrorRef = useRef<() => void>(() => {});
   const searchReqIdRef = useRef(0);
+  // True selama pengguna menginginkan lagu berjalan (bukan sedang dijeda / gagal total).
+  // Dipakai untuk memulihkan playback bila WebView menjeda audio tanpa diminta.
+  const wantPlayingRef = useRef(false);
+  const togglePlayRef = useRef<() => void>(() => {});
 
   currentSongRef.current = currentSong;
   queueRef.current = queue;
@@ -482,10 +502,12 @@ export default function App() {
     }
   }, [errorMessage]);
 
-  // Initialize Audio element
+  // Initialize the persistent <audio> element (rendered once in JSX so it stays
+  // attached to the DOM for the whole app lifetime — detached Audio objects are
+  // less reliable in iOS WKWebView).
   useEffect(() => {
-    const audio = new Audio();
-    audioRef.current = audio;
+    const audio = audioRef.current;
+    if (!audio) return;
 
     audio.volume = volume;
 
@@ -543,11 +565,57 @@ export default function App() {
     audio.onpause = () => {
       if (unlockingAudioRef.current) return;
       setIsPlaying(false);
+      // Kalau engine menjeda audio padahal kita masih ingin bermain (mis. iOS
+      // menjeda saat pindah tab Pemutar/Lirik/Antrean), lanjutkan otomatis.
+      if (
+        wantPlayingRef.current &&
+        !loadingStreamRef.current &&
+        audio.src &&
+        !audio.ended
+      ) {
+        schedulePauseRecovery();
+      }
     };
 
     audio.onended = () => {
       handleNextRef.current();
     };
+
+    // Pemulihan jeda tak terduga: coba play() lagi setelah jeda singkat, hanya
+    // bila kita memang masih ingin bermain. Di iOS hanya dilakukan saat aplikasi
+    // terlihat (agar tidak melawan interupsi aplikasi lain di background).
+    let resumeTimer: number | null = null;
+    let disposed = false;
+    const tryRecoverUnexpectedPause = () => {
+      if (disposed) return;
+      const a = audioRef.current;
+      if (!a || unlockingAudioRef.current || loadingStreamRef.current) return;
+      if (!wantPlayingRef.current || !a.paused || !a.src || a.ended) return;
+      if (IS_IOS && document.visibilityState !== "visible") return;
+      lastProgressAtRef.current = performance.now();
+      const p = a.play();
+      if (p && typeof p.then === "function") {
+        p.catch(() => {
+          // Tetap ditolak (mis. interupsi audio sistem) — dicoba lagi saat app aktif.
+        });
+      }
+    };
+    const schedulePauseRecovery = () => {
+      if (resumeTimer !== null) return;
+      resumeTimer = window.setTimeout(() => {
+        resumeTimer = null;
+        tryRecoverUnexpectedPause();
+      }, 120);
+    };
+    const handleAppActive = () => {
+      if (document.visibilityState === "hidden") return;
+      if (wantPlayingRef.current) {
+        window.setTimeout(tryRecoverUnexpectedPause, 150);
+      }
+    };
+    document.addEventListener("visibilitychange", handleAppActive);
+    window.addEventListener("focus", handleAppActive);
+    window.addEventListener("pageshow", handleAppActive);
 
     // Lock screen / Now Playing remote controls (iOS, Android, desktop browsers)
     if ("mediaSession" in navigator) {
@@ -563,9 +631,15 @@ export default function App() {
         }
       };
       registerHandler("play", () => {
+        wantPlayingRef.current = true;
         audioRef.current?.play().catch(() => {});
       });
       registerHandler("pause", () => {
+        wantPlayingRef.current = false;
+        audioRef.current?.pause();
+      });
+      registerHandler("stop", () => {
+        wantPlayingRef.current = false;
         audioRef.current?.pause();
       });
       registerHandler("previoustrack", () => {
@@ -665,7 +739,15 @@ export default function App() {
     loadHomeSongs();
 
     return () => {
+      disposed = true;
       window.clearInterval(watchdog);
+      if (resumeTimer !== null) {
+        window.clearTimeout(resumeTimer);
+        resumeTimer = null;
+      }
+      document.removeEventListener("visibilitychange", handleAppActive);
+      window.removeEventListener("focus", handleAppActive);
+      window.removeEventListener("pageshow", handleAppActive);
       if (skipTimerRef.current) {
         window.clearTimeout(skipTimerRef.current);
         skipTimerRef.current = null;
@@ -721,6 +803,48 @@ export default function App() {
       // ignore
     }
   }, [isPlaying, currentSong]);
+
+  // Android: sinkronkan status ke foreground service + notifikasi media (no-op di platform lain).
+  useEffect(() => {
+    const bridge = getNativeBridge();
+    if (!bridge) return;
+    try {
+      if (currentSong && bridge.setPlayback) {
+        bridge.setPlayback(
+          Boolean(isPlaying),
+          currentSong.title || "Auralys",
+          currentSong.artist || ""
+        );
+      } else if (!currentSong && bridge.stopPlayback) {
+        bridge.stopPlayback();
+      }
+    } catch {
+      // Abaikan kegagalan bridge native
+    }
+  }, [isPlaying, currentSong]);
+
+  // Tombol Play/Pause, Next, Previous dari notifikasi / layar kunci Android.
+  useEffect(() => {
+    const onNativeCommand = (event: Event) => {
+      const cmd = (event as CustomEvent<string>).detail;
+      if (cmd === "toggle") togglePlayRef.current();
+      else if (cmd === "next") handleNextRef.current();
+      else if (cmd === "previous") handlePreviousRef.current();
+      else if (cmd === "stop") {
+        wantPlayingRef.current = false;
+        audioRef.current?.pause();
+      }
+    };
+    window.addEventListener("auralys-native-command", onNativeCommand as EventListener);
+    return () => {
+      window.removeEventListener("auralys-native-command", onNativeCommand as EventListener);
+      try {
+        getNativeBridge()?.stopPlayback?.();
+      } catch {
+        // ignore
+      }
+    };
+  }, []);
 
   // Smooth 60/144 FPS Auralys-style pixel-sweep lyrics sync (updates DOM CSS vars directly without React re-render churn)
   useEffect(() => {
@@ -1150,6 +1274,7 @@ export default function App() {
         audio.addEventListener("loadedmetadata", seekOnce, { once: true });
       }
 
+      wantPlayingRef.current = true;
       try {
         const p = audio.play();
         if (p && typeof p.then === "function") {
@@ -1158,6 +1283,7 @@ export default function App() {
       } catch (playErr: any) {
         if (reqId !== playReqIdRef.current) return "cancelled";
         if (playErr?.name === "NotAllowedError") {
+          wantPlayingRef.current = false;
           setIsPlaying(false);
           setErrorMessage("Pemutaran diblokir sistem. Ketuk tombol putar untuk melanjutkan.");
           return "blocked";
@@ -1228,6 +1354,7 @@ export default function App() {
       }
 
       // Semua percobaan gagal.
+      wantPlayingRef.current = false;
       setIsPlaying(false);
       consecutiveFailuresRef.current += 1;
       const failures = consecutiveFailuresRef.current;
@@ -1329,12 +1456,14 @@ export default function App() {
   const togglePlay = () => {
     if (!audioRef.current) return;
     if (isPlaying) {
+      wantPlayingRef.current = false;
       audioRef.current.pause();
       videoRef.current?.pause();
       miniVideoRef.current?.pause();
       setIsPlaying(false);
     } else {
       if (audioRef.current.src) {
+        wantPlayingRef.current = true;
         lastProgressAtRef.current = performance.now();
         const p = audioRef.current.play();
         if (p && typeof p.then === "function") {
@@ -1356,6 +1485,7 @@ export default function App() {
       }
     }
   };
+  togglePlayRef.current = togglePlay;
 
   const switchPlayerMode = (mode: "song" | "video") => {
     setPlayerMode(mode);
@@ -1393,6 +1523,7 @@ export default function App() {
     if (queue.length === 0) return;
 
     if (repeatMode === "one" && audioRef.current) {
+      wantPlayingRef.current = true;
       audioRef.current.currentTime = 0;
       lastProgressAtRef.current = performance.now();
       const p = audioRef.current.play();
@@ -1417,6 +1548,7 @@ export default function App() {
       if (repeatMode === "all") {
         nextIdx = 0;
       } else {
+        wantPlayingRef.current = false;
         setIsPlaying(false);
         return;
       }
@@ -1563,6 +1695,9 @@ export default function App() {
 
   return (
     <div className="app-container">
+      {/* Persistent audio element: stays attached to the DOM for the app's lifetime */}
+      <audio ref={audioRef} preload="auto" />
+
       {/* Toast Notification Banner */}
       {errorMessage && (
         <div className="toast-banner">
