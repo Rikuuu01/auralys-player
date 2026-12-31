@@ -22,8 +22,6 @@ import {
   X,
   ChevronDown,
   Maximize2,
-  RotateCcw,
-  RotateCw,
   Film,
   Mic2,
   AlignLeft,
@@ -3393,8 +3391,17 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Main Playback Controls */}
+                {/* Main Playback Controls: Lirik (kiri) ... Antrean (kanan) */}
                 <div className="expanded-controls-row">
+                  <button
+                    className="expanded-control-btn control-shortcut"
+                    onClick={() => handleSelectTab("lyrics")}
+                    title="Lirik"
+                    aria-label="Buka Lirik"
+                  >
+                    <Mic2 size={20} />
+                  </button>
+
                   <button
                     className={`expanded-control-btn ${isShuffle ? "active" : ""}`}
                     onClick={() => setIsShuffle(!isShuffle)}
@@ -3412,21 +3419,6 @@ export default function App() {
                   </button>
 
                   <button
-                    className="expanded-control-btn skip-jump"
-                    onClick={() => {
-                      if (audioRef.current) {
-                        const t = Math.max(0, audioRef.current.currentTime - 10);
-                        audioRef.current.currentTime = t;
-                        setCurrentTime(t);
-                      }
-                    }}
-                    title="Mundur 10 Detik"
-                  >
-                    <RotateCcw size={20} />
-                    <span className="jump-sec">10</span>
-                  </button>
-
-                  <button
                     className="expanded-play-btn"
                     onClick={togglePlay}
                     title="Putar / Jeda"
@@ -3438,21 +3430,6 @@ export default function App() {
                     ) : (
                       <Play size={32} fill="currentColor" style={{ marginLeft: 4 }} />
                     )}
-                  </button>
-
-                  <button
-                    className="expanded-control-btn skip-jump"
-                    onClick={() => {
-                      if (audioRef.current) {
-                        const t = Math.min(duration, audioRef.current.currentTime + 10);
-                        audioRef.current.currentTime = t;
-                        setCurrentTime(t);
-                      }
-                    }}
-                    title="Maju 10 Detik"
-                  >
-                    <RotateCw size={20} />
-                    <span className="jump-sec">10</span>
                   </button>
 
                   <button
@@ -3482,9 +3459,18 @@ export default function App() {
                   >
                     <InfinityIcon size={20} />
                   </button>
+
+                  <button
+                    className="expanded-control-btn control-shortcut"
+                    onClick={() => handleSelectTab("queue")}
+                    title={`Antrean (${queue.length})`}
+                    aria-label="Buka Antrean"
+                  >
+                    <ListMusic size={20} />
+                  </button>
                 </div>
 
-                {/* Bottom Extra Toolbar: Volume + Stream Badge + Lirik button */}
+                {/* Bottom Extra Toolbar: Volume + Stream Badge */}
                 <div className="expanded-bottom-toolbar">
                   <div className="expanded-volume-control">
                     <button className="expanded-vol-btn" onClick={toggleMute}>
@@ -3515,15 +3501,6 @@ export default function App() {
                       {playerMode === "video" ? "720p HD • High Bitrate" : "160 kbps • Opus Hi-Fi"}
                     </span>
                   </div>
-
-                  <button
-                    className="expanded-queue-btn"
-                    onClick={() => handleSelectTab("lyrics")}
-                    title="Buka Lirik Sinkron"
-                  >
-                    <Mic2 size={16} />
-                    <span>Lirik</span>
-                  </button>
                 </div>
               </div>
             </div>

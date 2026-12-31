@@ -1480,19 +1480,21 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
   color: var(--accent);
 }
 
-.expanded-control-btn.skip-jump {
-  position: relative;
-  flex-direction: column;
+/* Tombol navigasi Lirik (kiri) & Antrean (kanan) di baris kontrol */
+.expanded-control-btn.control-shortcut {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.1);
 }
 
-.jump-sec {
-  position: absolute;
-  font-size: 8px;
-  font-weight: 800;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  pointer-events: none;
+.expanded-control-btn.control-shortcut:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #fff;
+  transform: scale(1.06);
 }
 
 .expanded-play-btn {
@@ -1518,10 +1520,10 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
 .expanded-bottom-toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   padding-top: 16px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
-  gap: 16px;
+  gap: 24px;
 }
 
 .expanded-volume-control {
@@ -1589,26 +1591,6 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
 @keyframes pulseOpacity {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.4; }
-}
-
-.expanded-queue-btn {
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 500;
-  padding: 6px 14px;
-  border-radius: 20px;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  transition: all 0.2s ease;
-}
-
-.expanded-queue-btn:hover {
-  background: rgba(255, 255, 255, 0.14);
-  color: #fff;
 }
 
 /* =========================================================
@@ -2820,10 +2802,21 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
     border-radius: 18px;
     background: rgba(24, 22, 30, 0.9);
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    /* Potong garis progres mengikuti sudut membulat kartu supaya tidak menonjol keluar */
+    overflow: hidden;
   }
 
   .player-progress {
     display: block;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3px;
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  .player-progress-fill {
+    border-radius: 0 999px 999px 0;
   }
 
   .player-left {
@@ -3186,6 +3179,12 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
     padding: 8px;
   }
 
+  .expanded-control-btn.control-shortcut {
+    width: 36px;
+    height: 36px;
+    padding: 0;
+  }
+
   .expanded-play-btn {
     width: 58px;
     height: 58px;
@@ -3202,10 +3201,8 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
     justify-content: center;
   }
 
-  /* Volume slider/mute and the "Lirik" shortcut are redundant on phones
-     (hardware buttons control volume; the Lirik tab is in the top nav) */
-  .expanded-volume-control,
-  .expanded-queue-btn {
+  /* Volume slider/mute is redundant on phones (hardware buttons control volume) */
+  .expanded-volume-control {
     display: none;
   }
 
@@ -3678,11 +3675,6 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
 
   .mode-tab.active:hover {
     color: #000;
-  }
-
-  .expanded-queue-btn:hover {
-    background: rgba(255, 255, 255, 0.06);
-    color: var(--text-muted);
   }
 
   .mini-pip-video-container:hover .mini-pip-overlay {
