@@ -2200,6 +2200,7 @@ export default function App() {
   const switchPlayerMode = (mode: "song" | "video") => {
     setPlayerMode(mode);
     if (mode === "video") {
+      setExpandedTab("stage");
       setIsExpandedPlayerOpen(true);
       setTimeout(() => {
         if (currentStream?.video_url) {
@@ -3243,7 +3244,7 @@ export default function App() {
           />
           <div className={`expanded-backdrop-tint ${expandedTab === "lyrics" ? "lyrics-mode" : ""}`} />
 
-          {/* Top Bar / Header with Segmented Navigation */}
+          {/* Top Bar / Header */}
           <div className="expanded-topbar">
             <button
               className="expanded-collapse-btn"
@@ -3253,31 +3254,6 @@ export default function App() {
               <ChevronDown size={20} />
               <span>Tutup</span>
             </button>
-
-            {/* Segmented Navigation Tabs */}
-            <div className="expanded-nav-pills">
-              <button
-                className={`expanded-nav-tab ${expandedTab === "stage" ? "active" : ""}`}
-                onClick={() => handleSelectTab("stage")}
-              >
-                <Music2 size={15} />
-                <span>Pemutar</span>
-              </button>
-              <button
-                className={`expanded-nav-tab ${expandedTab === "lyrics" ? "active" : ""}`}
-                onClick={() => handleSelectTab("lyrics")}
-              >
-                <Mic2 size={15} />
-                <span>Lirik</span>
-              </button>
-              <button
-                className={`expanded-nav-tab ${expandedTab === "queue" ? "active" : ""}`}
-                onClick={() => handleSelectTab("queue")}
-              >
-                <ListMusic size={15} />
-                <span>Antrean ({queue.length})</span>
-              </button>
-            </div>
 
             <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
               <div className="player-mode-switcher">
@@ -3313,294 +3289,321 @@ export default function App() {
             </div>
           </div>
 
-          {/* TAB 1: Stage (Cover Art / Video + Full Controls) */}
-          {expandedTab === "stage" && (
-            <div className="expanded-content">
-              {/* Left: Big Hero Artwork OR Video Player */}
-              <div className="expanded-art-container">
-                {playerMode === "song" ? (
-                  <div className={`expanded-art-card ${isPlaying ? "playing" : ""}`}>
-                    <img
-                      src={getHdThumbnail(currentSong.thumbnail)}
-                      alt={currentSong.title}
-                      className="expanded-art-img"
-                      referrerPolicy="no-referrer"
-                      onError={(e) => handleImageError(e, currentSong.thumbnail)}
-                    />
+          {/* Unified Now Playing View: artwork, lyrics, and queue share one stage */}
+          <div className="expanded-content">
+            <div className="expanded-visual-stage">
+              {expandedTab === "lyrics" ? (
+                <div
+                  className={`expanded-lyrics-panel ${isLyricsActivating ? "lyrics-activating" : ""}`}
+                >
+                  {/* Multi-Provider Lyrics Selector Header */}
+                  <div className="lyrics-provider-bar">
+                    <div className="lyrics-provider-badge">
+                      <Sparkles size={13} color="var(--accent)" />
+                      <span>
+                        Sumber:{" "}
+                        <strong>
+                          {lyricsData?.provider && lyricsData.provider !== "None"
+                            ? lyricsData.provider
+                            : "Auto (Multi-Provider)"}
+                        </strong>
+                      </span>
+                    </div>
+                    <div className="lyrics-provider-tabs">
+                      {(["auto", "lrclib", "betterlyrics", "lrc.red"] as const).map((prov) => (
+                        <button
+                          key={prov}
+                          className={`provider-chip ${lyricsProvider === prov ? "active" : ""}`}
+                          onClick={() => setLyricsProvider(prov)}
+                          title={`Gunakan provider ${prov.toUpperCase()}`}
+                        >
+                          {prov === "auto"
+                            ? "Otomatis"
+                            : prov === "lrclib"
+                            ? "LRCLIB"
+                            : prov === "betterlyrics"
+                            ? "BetterLyrics"
+                            : "lrc.red"}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                ) : (
-                  <div className="expanded-video-card">
-                    {currentStream?.video_url ? (
-                      <>
-                        <video
-                          ref={videoRef}
-                          src={currentStream.video_url}
-                          className="expanded-video-player"
-                          muted
-                          autoPlay
-                          playsInline
-                          onClick={togglePlay}
-                          onLoadedMetadata={() => {
-                            if (videoRef.current && audioRef.current) {
-                              videoRef.current.currentTime = audioRef.current.currentTime;
-                              if (isPlaying) {
-                                videoRef.current.play().catch(() => {});
-                              }
-                            }
-                          }}
-                        />
-                        <div className="video-hd-pill">Full HD 720p</div>
-                      </>
-                    ) : (
-                      <div className="video-not-found-card">
-                        <Loader2 size={36} className="spinner" color="var(--accent)" />
-                        <span>Sedang memuat video musik Full HD...</span>
+
+                  {isLoadingLyrics ? (
+                    <div className="lyrics-empty-state">
+                      <Loader2 size={36} className="spinner" color="var(--accent)" />
+                      <p>Sedang mencari dan menyinkronkan lirik...</p>
+                    </div>
+                  ) : lyricsData?.instrumental ? (
+                    <div className="lyrics-empty-state">
+                      <Music2 size={48} color="var(--accent)" />
+                      <h3>Musik Instrumental</h3>
+                      <p>Lagu ini tidak memiliki vokal atau lirik kata-per-kata.</p>
+                    </div>
+                  ) : parsedLyrics.length > 0 ? (
+                    <>
+                      <div
+                        className="lyrics-scroll-container"
+                        ref={lyricsContainerRef}
+                        onScroll={handleLyricsScroll}
+                        onWheel={handleLyricsUserInteract}
+                        onTouchStart={handleLyricsUserInteract}
+                      >
+                        {parsedLyrics.map((line, idx) => {
+                          const isActive = idx === activeLyricIndex;
+                          const isPast = activeLyricIndex >= 0 && idx < activeLyricIndex;
+                          const distance = activeLyricIndex >= 0 ? Math.abs(idx - activeLyricIndex) : idx;
+                          const clampedDist = Math.min(distance, 4);
+                          const lyricAlpha = isActive ? 1 : Math.max(0.18, 0.58 - 0.1 * clampedDist);
+                          const lyricBlur = isActive ? 0 : clampedDist * 0.7;
+                          // Skala bertahap gaya Apple Music: baris aktif paling besar,
+                          // makin jauh makin kecil (hanya transform, tanpa reflow layout).
+                          const lyricScale = isActive ? 1.035 : Math.max(0.92, 0.985 - clampedDist * 0.014);
+
+                          return (
+                            <LyricLineRow
+                              key={idx}
+                              line={line}
+                              index={idx}
+                              isActive={isActive}
+                              isPast={isPast}
+                              alpha={lyricAlpha}
+                              blur={lyricBlur}
+                              scale={lyricScale}
+                              isActivating={isLyricsActivating}
+                              onSelect={handleLyricClick}
+                            />
+                          );
+                        })}
                       </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Right: Track Info & Full Controls */}
-              <div className="expanded-details-container">
-                <div className="expanded-track-info">
-                  <h1 className="expanded-title" title={currentSong.title}>
-                    {currentSong.title}
-                  </h1>
-                  <p className="expanded-artist" title={currentSong.artist}>
-                    {currentSong.artist}
-                  </p>
-                </div>
-
-                {/* Seekbar / Timeline */}
-                <div className="expanded-seekbar-section">
-                  <input
-                    type="range"
-                    className="expanded-seek-slider"
-                    style={seekStyle}
-                    min={0}
-                    max={duration || 100}
-                    step={0.1}
-                    value={currentTime}
-                    onChange={handleSeek}
-                    aria-label="Posisi lagu"
-                  />
-                  <div className="expanded-time-row">
-                    <span>{formatTime(currentTime)}</span>
-                    <span>{formatTime(duration)}</span>
-                  </div>
-                </div>
-
-                {/* Main Playback Controls: Lirik (kiri) ... Antrean (kanan) */}
-                <div className="expanded-controls-row">
-                  <button
-                    className="expanded-control-btn control-shortcut"
-                    onClick={() => handleSelectTab("lyrics")}
-                    title="Lirik"
-                    aria-label="Buka Lirik"
-                  >
-                    <Mic2 size={20} />
-                  </button>
-
-                  <button
-                    className={`expanded-control-btn ${isShuffle ? "active" : ""}`}
-                    onClick={() => setIsShuffle(!isShuffle)}
-                    title="Acak"
-                  >
-                    <Shuffle size={20} />
-                  </button>
-
-                  <button
-                    className="expanded-control-btn"
-                    onClick={handlePrevious}
-                    title="Sebelumnya"
-                  >
-                    <SkipBack size={24} />
-                  </button>
-
-                  <button
-                    className="expanded-play-btn"
-                    onClick={togglePlay}
-                    title="Putar / Jeda"
-                  >
-                    {isLoadingStream ? (
-                      <Loader2 size={32} className="spinner" />
-                    ) : isPlaying ? (
-                      <Pause size={32} fill="currentColor" />
-                    ) : (
-                      <Play size={32} fill="currentColor" style={{ marginLeft: 4 }} />
-                    )}
-                  </button>
-
-                  <button
-                    className="expanded-control-btn"
-                    onClick={handleNext}
-                    title="Berikutnya"
-                  >
-                    <SkipForward size={24} />
-                  </button>
-
-                  <button
-                    className={`expanded-control-btn ${repeatMode !== "off" ? "active" : ""}`}
-                    onClick={toggleRepeat}
-                    title={`Ulangi: ${repeatMode}`}
-                  >
-                    {repeatMode === "one" ? <Repeat1 size={20} /> : <Repeat size={20} />}
-                  </button>
-
-                  <button
-                    className={`expanded-control-btn ${isAutoplayEnabled ? "active" : ""}`}
-                    onClick={() => setIsAutoplayEnabled((prev) => !prev)}
-                    title={
-                      isAutoplayEnabled
-                        ? `Autoplay Genre Aktif${seedSong ? ` (${seedSong.title})` : ""}`
-                        : "Autoplay Genre Nonaktif"
-                    }
-                  >
-                    <InfinityIcon size={20} />
-                  </button>
-
-                  <button
-                    className="expanded-control-btn control-shortcut"
-                    onClick={() => handleSelectTab("queue")}
-                    title={`Antrean (${queue.length})`}
-                    aria-label="Buka Antrean"
-                  >
-                    <ListMusic size={20} />
-                  </button>
-                </div>
-
-                {/* Bottom Extra Toolbar: Volume + Stream Badge */}
-                <div className="expanded-bottom-toolbar">
-                  <div className="expanded-volume-control">
-                    <button className="expanded-vol-btn" onClick={toggleMute}>
-                      {isMuted || volume === 0 ? (
-                        <VolumeX size={18} />
-                      ) : volume < 0.5 ? (
-                        <Volume1 size={18} />
-                      ) : (
-                        <Volume2 size={18} />
+                      {isUserScrollingLyrics && (
+                        <button className="lyrics-sync-pill" onClick={scrollToActiveLyric}>
+                          <Sparkles size={14} />
+                          <span>Kembali ke Lirik Aktif</span>
+                        </button>
                       )}
-                    </button>
-                    {!IS_IOS && (
-                      <input
-                        type="range"
-                        className="expanded-volume-slider"
-                        min={0}
-                        max={1}
-                        step={0.01}
-                        value={isMuted ? 0 : volume}
-                        onChange={handleVolume}
+                    </>
+                  ) : lyricsData?.plain_lyrics ? (
+                    <div className="lyrics-scroll-container">
+                      <div className="lyrics-plain-text">
+                        {lyricsData.plain_lyrics}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="lyrics-empty-state">
+                      <AlignLeft size={44} color="var(--text-faint)" />
+                      <h3>Lirik Belum Tersedia</h3>
+                      <p>Lirik belum terdaftar di database untuk lagu ini.</p>
+                    </div>
+                  )}
+                </div>
+              ) : expandedTab === "queue" ? (
+                <div className="expanded-queue-panel">
+                  <div className="expanded-queue-header">
+                    <ListMusic size={18} color="var(--accent)" />
+                    <h2>Antrean Pemutaran</h2>
+                    <span className="expanded-queue-count">{queue.length} lagu</span>
+                  </div>
+                  <div className="song-list">
+                    {queue.map((song, idx) => (
+                      <div
+                        key={`${song.id}-${idx}`}
+                        className={`song-row ${idx === currentIndex ? "active" : ""}`}
+                        onClick={() => {
+                          setCurrentIndex(idx);
+                          playSong(song);
+                        }}
+                      >
+                        <span style={{ fontSize: 13, color: "var(--text-faint)", width: 24 }}>
+                          {idx + 1}
+                        </span>
+                        <img
+                          src={getHdThumbnail(song.thumbnail)}
+                          alt={song.title}
+                          className="row-thumb"
+                          referrerPolicy="no-referrer"
+                          onError={(e) => handleImageError(e, song.thumbnail)}
+                        />
+                        <div className="row-info">
+                          <span className="row-title">{song.title}</span>
+                          <span className="row-artist">{song.artist}</span>
+                        </div>
+                        {idx === currentIndex && (
+                          <Radio size={16} color="var(--accent)" className="spinner" />
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                /* Big Hero Artwork OR Video Player */
+                <div className="expanded-art-container">
+                  {playerMode === "song" ? (
+                    <div className={`expanded-art-card ${isPlaying ? "playing" : ""}`}>
+                      <img
+                        src={getHdThumbnail(currentSong.thumbnail)}
+                        alt={currentSong.title}
+                        className="expanded-art-img"
+                        referrerPolicy="no-referrer"
+                        onError={(e) => handleImageError(e, currentSong.thumbnail)}
                       />
-                    )}
-                  </div>
+                    </div>
+                  ) : (
+                    <div className="expanded-video-card">
+                      {currentStream?.video_url ? (
+                        <>
+                          <video
+                            ref={videoRef}
+                            src={currentStream.video_url}
+                            className="expanded-video-player"
+                            muted
+                            autoPlay
+                            playsInline
+                            onClick={togglePlay}
+                            onLoadedMetadata={() => {
+                              if (videoRef.current && audioRef.current) {
+                                videoRef.current.currentTime = audioRef.current.currentTime;
+                                if (isPlaying) {
+                                  videoRef.current.play().catch(() => {});
+                                }
+                              }
+                            }}
+                          />
+                          <div className="video-hd-pill">Full HD 720p</div>
+                        </>
+                      ) : (
+                        <div className="video-not-found-card">
+                          <Loader2 size={36} className="spinner" color="var(--accent)" />
+                          <span>Sedang memuat video musik Full HD...</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
 
-                  <div className="expanded-stream-badge">
-                    <Radio size={14} className="badge-icon pulse" />
-                    <span>
-                      {playerMode === "video" ? "720p HD • High Bitrate" : "160 kbps • Opus Hi-Fi"}
-                    </span>
-                  </div>
+            {/* Bottom dock: Track Info, Timeline & Controls */}
+            <div className="expanded-details-container">
+              <div className="expanded-track-info">
+                <h1 className="expanded-title" title={currentSong.title}>
+                  {currentSong.title}
+                </h1>
+                <p className="expanded-artist" title={currentSong.artist}>
+                  {currentSong.artist}
+                </p>
+              </div>
+
+              {/* Seekbar / Timeline */}
+              <div className="expanded-seekbar-section">
+                <input
+                  type="range"
+                  className="expanded-seek-slider"
+                  style={seekStyle}
+                  min={0}
+                  max={duration || 100}
+                  step={0.1}
+                  value={currentTime}
+                  onChange={handleSeek}
+                  aria-label="Posisi lagu"
+                />
+                <div className="expanded-time-row">
+                  <span>{formatTime(currentTime)}</span>
+                  <span>{formatTime(duration)}</span>
                 </div>
               </div>
-            </div>
-          )}
 
-          {/* TAB 2: Synced Realtime Lyrics View */}
-          {expandedTab === "lyrics" && (
-            <div
-              className={`expanded-lyrics-layout ${isLyricsActivating ? "lyrics-activating" : ""}`}
-            >
-              {/* Left Column: Hero Cover Art, Title, Artist, and Full Music Controls */}
-              <div className="lyrics-sidebar">
-                <div className={`lyrics-sidebar-art ${isPlaying ? "playing" : ""}`}>
-                  <img
-                    src={getHdThumbnail(currentSong.thumbnail)}
-                    alt={currentSong.title}
-                    className="lyrics-sidebar-img"
-                    referrerPolicy="no-referrer"
-                    onError={(e) => handleImageError(e, currentSong.thumbnail)}
-                  />
-                </div>
+              {/* Main Playback Controls: Lirik (kiri) ... Antrean (kanan) */}
+              <div className="expanded-controls-row">
+                <button
+                  className={`expanded-control-btn control-shortcut ${expandedTab === "lyrics" ? "active" : ""}`}
+                  onClick={() => handleSelectTab(expandedTab === "lyrics" ? "stage" : "lyrics")}
+                  title={expandedTab === "lyrics" ? "Tutup Lirik" : "Tampilkan Lirik"}
+                  aria-label="Lirik"
+                  aria-pressed={expandedTab === "lyrics"}
+                >
+                  <Mic2 size={20} />
+                </button>
 
-                <div className="lyrics-sidebar-info">
-                  <div className="lyrics-sidebar-title" title={currentSong.title}>
-                    {currentSong.title}
-                  </div>
-                  <div className="lyrics-sidebar-artist" title={currentSong.artist}>
-                    {currentSong.artist}
-                  </div>
-                </div>
+                <button
+                  className={`expanded-control-btn ${isShuffle ? "active" : ""}`}
+                  onClick={() => setIsShuffle(!isShuffle)}
+                  title="Acak"
+                >
+                  <Shuffle size={20} />
+                </button>
 
-                {/* Full Controls under artwork */}
-                <div className="lyrics-sidebar-controls">
-                  <button
-                    className={`lyrics-ctrl-btn ${isShuffle ? "active" : ""}`}
-                    onClick={() => setIsShuffle(!isShuffle)}
-                    title="Acak"
-                  >
-                    <Shuffle size={18} />
-                  </button>
+                <button
+                  className="expanded-control-btn"
+                  onClick={handlePrevious}
+                  title="Sebelumnya"
+                >
+                  <SkipBack size={24} />
+                </button>
 
-                  <button className="lyrics-ctrl-btn" onClick={handlePrevious} title="Sebelumnya">
-                    <SkipBack size={20} />
-                  </button>
+                <button
+                  className="expanded-play-btn"
+                  onClick={togglePlay}
+                  title="Putar / Jeda"
+                >
+                  {isLoadingStream ? (
+                    <Loader2 size={32} className="spinner" />
+                  ) : isPlaying ? (
+                    <Pause size={32} fill="currentColor" />
+                  ) : (
+                    <Play size={32} fill="currentColor" style={{ marginLeft: 4 }} />
+                  )}
+                </button>
 
-                  <button
-                    className="lyrics-ctrl-play"
-                    onClick={togglePlay}
-                    title="Putar / Jeda"
-                  >
-                    {isLoadingStream ? (
-                      <Loader2 size={24} className="spinner" />
-                    ) : isPlaying ? (
-                      <Pause size={24} fill="#fff" />
-                    ) : (
-                      <Play size={24} fill="#fff" style={{ marginLeft: 3 }} />
-                    )}
-                  </button>
+                <button
+                  className="expanded-control-btn"
+                  onClick={handleNext}
+                  title="Berikutnya"
+                >
+                  <SkipForward size={24} />
+                </button>
 
-                  <button className="lyrics-ctrl-btn" onClick={handleNext} title="Berikutnya">
-                    <SkipForward size={20} />
-                  </button>
+                <button
+                  className={`expanded-control-btn ${repeatMode !== "off" ? "active" : ""}`}
+                  onClick={toggleRepeat}
+                  title={`Ulangi: ${repeatMode}`}
+                >
+                  {repeatMode === "one" ? <Repeat1 size={20} /> : <Repeat size={20} />}
+                </button>
 
-                  <button
-                    className={`lyrics-ctrl-btn ${repeatMode !== "off" ? "active" : ""}`}
-                    onClick={toggleRepeat}
-                    title={`Ulangi: ${repeatMode}`}
-                  >
-                    {repeatMode === "one" ? <Repeat1 size={18} /> : <Repeat size={18} />}
-                  </button>
-                </div>
+                <button
+                  className={`expanded-control-btn ${isAutoplayEnabled ? "active" : ""}`}
+                  onClick={() => setIsAutoplayEnabled((prev) => !prev)}
+                  title={
+                    isAutoplayEnabled
+                      ? `Autoplay Genre Aktif${seedSong ? ` (${seedSong.title})` : ""}`
+                      : "Autoplay Genre Nonaktif"
+                  }
+                >
+                  <InfinityIcon size={20} />
+                </button>
 
-                {/* Seekbar */}
-                <div className="lyrics-sidebar-seek">
-                  <input
-                    type="range"
-                    className="expanded-seek-slider"
-                    style={seekStyle}
-                    min={0}
-                    max={duration || 100}
-                    step={0.1}
-                    value={currentTime}
-                    onChange={handleSeek}
-                    aria-label="Posisi lagu"
-                  />
-                  <div className="expanded-time-row">
-                    <span>{formatTime(currentTime)}</span>
-                    <span>{formatTime(duration)}</span>
-                  </div>
-                </div>
+                <button
+                  className={`expanded-control-btn control-shortcut ${expandedTab === "queue" ? "active" : ""}`}
+                  onClick={() => handleSelectTab(expandedTab === "queue" ? "stage" : "queue")}
+                  title={expandedTab === "queue" ? "Tutup Antrean" : `Antrean (${queue.length})`}
+                  aria-label="Antrean"
+                  aria-pressed={expandedTab === "queue"}
+                >
+                  <ListMusic size={20} />
+                </button>
+              </div>
 
-                {/* Volume Control */}
-                <div className="lyrics-sidebar-volume">
-                  <button className="expanded-vol-btn" onClick={toggleMute} title="Volume / Mute">
+              {/* Bottom Extra Toolbar: Volume + Stream Badge */}
+              <div className="expanded-bottom-toolbar">
+                <div className="expanded-volume-control">
+                  <button className="expanded-vol-btn" onClick={toggleMute}>
                     {isMuted || volume === 0 ? (
-                      <VolumeX size={17} />
+                      <VolumeX size={18} />
                     ) : volume < 0.5 ? (
-                      <Volume1 size={17} />
+                      <Volume1 size={18} />
                     ) : (
-                      <Volume2 size={17} />
+                      <Volume2 size={18} />
                     )}
                   </button>
                   {!IS_IOS && (
@@ -3615,152 +3618,19 @@ export default function App() {
                     />
                   )}
                 </div>
-              </div>
 
-              {/* Right: Flowing Synced Lyrics Area */}
-              <div className="lyrics-stage">
-                {/* Multi-Provider Lyrics Selector Header */}
-                <div className="lyrics-provider-bar">
-                  <div className="lyrics-provider-badge">
-                    <Sparkles size={13} color="var(--accent)" />
-                    <span>
-                      Sumber:{" "}
-                      <strong>
-                        {lyricsData?.provider && lyricsData.provider !== "None"
-                          ? lyricsData.provider
-                          : "Auto (Multi-Provider)"}
-                      </strong>
-                    </span>
-                  </div>
-                  <div className="lyrics-provider-tabs">
-                    {(["auto", "lrclib", "betterlyrics", "lrc.red"] as const).map((prov) => (
-                      <button
-                        key={prov}
-                        className={`provider-chip ${lyricsProvider === prov ? "active" : ""}`}
-                        onClick={() => setLyricsProvider(prov)}
-                        title={`Gunakan provider ${prov.toUpperCase()}`}
-                      >
-                        {prov === "auto"
-                          ? "Otomatis"
-                          : prov === "lrclib"
-                          ? "LRCLIB"
-                          : prov === "betterlyrics"
-                          ? "BetterLyrics"
-                          : "lrc.red"}
-                      </button>
-                    ))}
-                  </div>
+                <div className="expanded-stream-badge">
+                  <Radio size={14} className="badge-icon pulse" />
+                  <span>
+                    {playerMode === "video" ? "720p HD • High Bitrate" : "160 kbps • Opus Hi-Fi"}
+                  </span>
                 </div>
-
-                {isLoadingLyrics ? (
-                  <div className="lyrics-empty-state">
-                    <Loader2 size={36} className="spinner" color="var(--accent)" />
-                    <p>Sedang mencari dan menyinkronkan lirik...</p>
-                  </div>
-                ) : lyricsData?.instrumental ? (
-                  <div className="lyrics-empty-state">
-                    <Music2 size={48} color="var(--accent)" />
-                    <h3>Musik Instrumental</h3>
-                    <p>Lagu ini tidak memiliki vokal atau lirik kata-per-kata.</p>
-                  </div>
-                ) : parsedLyrics.length > 0 ? (
-                  <>
-                    <div
-                      className="lyrics-scroll-container"
-                      ref={lyricsContainerRef}
-                      onScroll={handleLyricsScroll}
-                      onWheel={handleLyricsUserInteract}
-                      onTouchStart={handleLyricsUserInteract}
-                    >
-                      {parsedLyrics.map((line, idx) => {
-                        const isActive = idx === activeLyricIndex;
-                        const isPast = activeLyricIndex >= 0 && idx < activeLyricIndex;
-                        const distance = activeLyricIndex >= 0 ? Math.abs(idx - activeLyricIndex) : idx;
-                        const clampedDist = Math.min(distance, 4);
-                        const lyricAlpha = isActive ? 1 : Math.max(0.18, 0.58 - 0.1 * clampedDist);
-                        const lyricBlur = isActive ? 0 : clampedDist * 0.7;
-                        // Skala bertahap gaya Apple Music: baris aktif paling besar,
-                        // makin jauh makin kecil (hanya transform, tanpa reflow layout).
-                        const lyricScale = isActive ? 1.035 : Math.max(0.92, 0.985 - clampedDist * 0.014);
-
-                        return (
-                          <LyricLineRow
-                            key={idx}
-                            line={line}
-                            index={idx}
-                            isActive={isActive}
-                            isPast={isPast}
-                            alpha={lyricAlpha}
-                            blur={lyricBlur}
-                            scale={lyricScale}
-                            isActivating={isLyricsActivating}
-                            onSelect={handleLyricClick}
-                          />
-                        );
-                      })}
-                    </div>
-                    {isUserScrollingLyrics && (
-                      <button className="lyrics-sync-pill" onClick={scrollToActiveLyric}>
-                        <Sparkles size={14} />
-                        <span>Kembali ke Lirik Aktif</span>
-                      </button>
-                    )}
-                  </>
-                ) : lyricsData?.plain_lyrics ? (
-                  <div className="lyrics-scroll-container">
-                    <div className="lyrics-plain-text">
-                      {lyricsData.plain_lyrics}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="lyrics-empty-state">
-                    <AlignLeft size={44} color="var(--text-faint)" />
-                    <h3>Lirik Belum Tersedia</h3>
-                    <p>Lirik belum terdaftar di database untuk lagu ini.</p>
-                  </div>
-                )}
               </div>
             </div>
-          )}
-
-          {/* TAB 3: Expanded Queue */}
-          {expandedTab === "queue" && (
-            <div className="expanded-queue-layout">
-              <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 16 }}>Daftar Antrean Pemutaran</h2>
-              <div className="song-list">
-                {queue.map((song, idx) => (
-                  <div
-                    key={`${song.id}-${idx}`}
-                    className={`song-row ${idx === currentIndex ? "active" : ""}`}
-                    onClick={() => {
-                      setCurrentIndex(idx);
-                      playSong(song);
-                    }}
-                  >
-                    <span style={{ fontSize: 13, color: "var(--text-faint)", width: 24 }}>
-                      {idx + 1}
-                    </span>
-                    <img
-                      src={getHdThumbnail(song.thumbnail)}
-                      alt={song.title}
-                      className="row-thumb"
-                      referrerPolicy="no-referrer"
-                      onError={(e) => handleImageError(e, song.thumbnail)}
-                    />
-                    <div className="row-info">
-                      <span className="row-title">{song.title}</span>
-                      <span className="row-artist">{song.artist}</span>
-                    </div>
-                    {idx === currentIndex && (
-                      <Radio size={16} color="var(--accent)" className="spinner" />
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          </div>
         </div>
       )}
+
     </div>
   );
 }

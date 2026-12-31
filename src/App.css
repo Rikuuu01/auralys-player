@@ -1254,11 +1254,12 @@
   flex: 1;
   min-height: 0;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 64px;
-  padding: 16px 60px calc(32px + var(--safe-bottom));
-  max-width: 1200px;
+  justify-content: flex-start;
+  gap: 18px;
+  padding: 18px 48px calc(26px + var(--safe-bottom));
+  max-width: 1000px;
   margin: 0 auto;
   width: 100%;
   animation: stageFadeIn 0.4s cubic-bezier(0.16, 1, 0.3, 1);
@@ -1275,25 +1276,30 @@
   }
 }
 
-@media (max-width: 900px) {
-  .expanded-content {
-    flex-direction: column;
-    gap: 24px;
-    padding: 10px 24px 30px;
-  }
-}
-
-.expanded-art-container {
+/* Area visual utama: cover art / video / lirik / antrean bergantian di tempat yang sama */
+.expanded-visual-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
+.expanded-art-container {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
 .expanded-art-card {
-  width: 360px;
-  height: 360px;
-  max-width: 42vh;
-  max-height: 42vh;
+  width: min(360px, 40vh);
+  height: min(360px, 40vh);
   border-radius: 28px;
   overflow: hidden;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65), 0 0 50px rgba(255, 107, 74, 0.25);
@@ -1315,17 +1321,18 @@
 }
 
 .expanded-details-container {
-  flex: 1;
-  max-width: 500px;
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: 580px;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 16px;
 }
 
 .expanded-track-info {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .expanded-title {
@@ -1454,6 +1461,7 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  width: 100%;
   padding: 4px 0;
 }
 
@@ -1497,6 +1505,13 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
   transform: scale(1.06);
 }
 
+.expanded-control-btn.control-shortcut.active,
+.expanded-control-btn.control-shortcut.active:hover {
+  color: var(--accent);
+  background: rgba(255, 107, 74, 0.16);
+  border-color: rgba(255, 107, 74, 0.45);
+}
+
 .expanded-play-btn {
   width: 68px;
   height: 68px;
@@ -1521,7 +1536,8 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding-top: 16px;
+  width: 100%;
+  padding-top: 14px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   gap: 24px;
 }
@@ -1767,97 +1783,78 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
 
 
 /* =========================================================
-   EXPANDED SEGMENTED NAV & TABS (KURI MUSIC)
+   SYNCHRONIZED LYRICS & QUEUE PANELS (IN-PLAYER VIEW)
    ========================================================= */
-.expanded-nav-pills {
-  display: flex;
-  align-items: center;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 30px;
-  padding: 4px;
-  gap: 4px;
-}
-
-.expanded-nav-tab {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  background: transparent;
-  border: none;
-  color: var(--text-muted);
-  font-size: 13px;
-  font-weight: 600;
-  padding: 7px 18px;
-  border-radius: 20px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
-.expanded-nav-tab:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.06);
-}
-
-.expanded-nav-tab.active {
-  background: rgba(255, 255, 255, 0.22);
-  color: #fff;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
-}
-
-/* =========================================================
-   SYNCHRONIZED REALTIME LYRICS VIEW (AURALYS / APPLE MUSIC STYLE)
-   ========================================================= */
-.expanded-lyrics-layout {
+.expanded-lyrics-panel,
+.expanded-queue-panel {
   position: relative;
-  z-index: 10;
-  flex: 1;
+  width: 100%;
+  max-width: 760px;
+  height: 100%;
   min-height: 0;
   display: flex;
-  align-items: center;
-  gap: 64px;
-  padding: 16px 56px calc(28px + var(--safe-bottom));
-  max-width: 1350px;
-  width: 100%;
-  margin: 0 auto;
-  overflow: hidden;
-}
-
-.lyrics-sidebar {
-  width: 340px;
-  display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 16px;
-  flex-shrink: 0;
-  animation: fadeIn 0.4s ease;
-}
-
-.lyrics-sidebar-art {
-  width: 300px;
-  height: 300px;
-  max-width: 36vh;
-  max-height: 36vh;
-  border-radius: 24px;
   overflow: hidden;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7), 0 0 40px var(--accent-glow);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  position: relative;
-  transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+  background: rgba(20, 17, 27, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 26px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+  padding: 12px 12px 6px;
 }
 
-.lyrics-sidebar-art.playing {
-  animation: artBreathingGlow 4s ease-in-out infinite;
+.expanded-lyrics-panel {
+  animation: lyricsLayoutReveal 0.35s ease both;
 }
 
-@keyframes artBreathingGlow {
-  0%, 100% {
-    transform: scale(1.02);
-    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7), 0 0 35px var(--accent-glow);
+.expanded-queue-panel {
+  animation: lyricsLayoutReveal 0.3s ease both;
+}
+
+.expanded-queue-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px 12px;
+  flex-shrink: 0;
+  color: #fff;
+}
+
+.expanded-queue-header h2 {
+  font-size: 16px;
+  font-weight: 800;
+  margin: 0;
+  letter-spacing: -0.2px;
+}
+
+.expanded-queue-count {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 4px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.expanded-queue-panel .song-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 2px 4px 8px 2px;
+}
+
+@keyframes lyricsLayoutReveal {
+  0% {
+    opacity: 0;
+    transform: scale(0.98);
   }
-  50% {
-    transform: scale(1.035);
-    box-shadow: 0 28px 70px rgba(0, 0, 0, 0.8), 0 0 55px rgba(255, 107, 74, 0.45);
+  100% {
+    opacity: 1;
+    transform: scale(1);
   }
 }
 
@@ -1935,87 +1932,21 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
   }
 }
 
-.expanded-lyrics-layout.lyrics-activating {
-  animation: lyricsLayoutReveal 0.4s ease both;
+.expanded-lyrics-panel.lyrics-activating {
+  animation: lyricsLayoutReveal 0.35s ease both;
 }
 
-.expanded-lyrics-layout.lyrics-activating .lyrics-sidebar {
-  animation: lyricsSidebarGlideIn 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-.expanded-lyrics-layout.lyrics-activating .lyrics-stage {
-  animation: lyricsStageSweepIn 0.6s cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-.expanded-lyrics-layout.lyrics-activating .lyrics-provider-bar {
+.expanded-lyrics-panel.lyrics-activating .lyrics-provider-bar {
   animation: providerBarSlideDown 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
-.expanded-lyrics-layout.lyrics-activating .lyrics-scroll-container .lyric-line.future {
+.expanded-lyrics-panel.lyrics-activating .lyrics-scroll-container .lyric-line.future {
   animation: lyricLineEntrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .control-btn.active svg,
-.expanded-nav-tab.active svg {
+.expanded-control-btn.control-shortcut.active svg {
   animation: iconPulseGlow 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
-}
-
-@keyframes slideInFromLeft {
-  from {
-    opacity: 0;
-    transform: translateX(-24px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-@keyframes lyricsStageIn {
-  from {
-    opacity: 0;
-    transform: translateY(16px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-/* Keyframes for Active Lyric Line (smooth bottom-to-top entrance) */
-@keyframes lyricPopIn {
-  0% {
-    opacity: 0.55;
-    transform: translateY(10px) scale(0.97);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0) scale(1.03);
-  }
-}
-
-@keyframes lyricGlowPulse {
-  0% {
-    text-shadow: 0 2px 20px rgba(255, 255, 255, 0.35), 0 0 30px var(--accent-glow);
-    box-shadow: 0 8px 25px rgba(0, 0, 0, 0.35), 0 0 15px rgba(255, 107, 74, 0.15);
-  }
-  100% {
-    text-shadow: 0 2px 28px rgba(255, 255, 255, 0.55), 0 0 45px var(--accent-glow), 0 0 15px #fff;
-    box-shadow: 0 12px 35px rgba(0, 0, 0, 0.45), 0 0 30px rgba(255, 107, 74, 0.35);
-  }
-}
-
-@keyframes lyricAccentBarIn {
-  0% {
-    height: 0%;
-    opacity: 0;
-    transform: translateY(10px);
-  }
-  100% {
-    height: 70%;
-    opacity: 1;
-    transform: translateY(0);
-  }
 }
 
 @keyframes floatPill {
@@ -2027,132 +1958,6 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
     transform: translateY(-4px);
     box-shadow: 0 14px 35px var(--accent-glow);
   }
-}
-
-/* Word-level smooth luminescence wave (zero layout reflow) */
-@keyframes wordGlowSweep {
-  0% {
-    text-shadow: 0 0 6px rgba(255, 255, 255, 0.4);
-  }
-  50% {
-    text-shadow: 0 0 24px #ffffff, 0 0 40px var(--accent-glow), 0 0 14px var(--accent);
-  }
-  100% {
-    text-shadow: 0 0 18px #ffffff, 0 0 32px var(--accent-glow), 0 0 10px var(--accent);
-  }
-}
-
-.lyrics-sidebar-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.lyrics-sidebar-info {
-  text-align: center;
-  width: 100%;
-  max-width: 320px;
-}
-
-.lyrics-sidebar-title {
-  font-size: 20px;
-  font-weight: 800;
-  color: #fff;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  letter-spacing: -0.3px;
-}
-
-.lyrics-sidebar-artist {
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin-top: 3px;
-}
-
-.lyrics-sidebar-controls {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  width: 100%;
-  padding-top: 4px;
-}
-
-.lyrics-ctrl-btn {
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: #fff;
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
-.lyrics-ctrl-btn:hover {
-  background: rgba(255, 255, 255, 0.2);
-  transform: scale(1.1);
-}
-
-.lyrics-ctrl-btn.active {
-  color: var(--accent);
-  border-color: var(--accent);
-}
-
-.lyrics-ctrl-play {
-  background: var(--accent);
-  border: none;
-  color: #fff;
-  width: 50px;
-  height: 50px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  box-shadow: 0 4px 18px var(--accent-glow);
-  transition: all 0.2s ease;
-}
-
-.lyrics-ctrl-play:hover {
-  background: var(--accent-hover);
-  transform: scale(1.08);
-}
-
-.lyrics-sidebar-seek {
-  width: 100%;
-  max-width: 300px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.lyrics-sidebar-volume {
-  width: 100%;
-  max-width: 220px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-/* Main Flowing Karaoke Lyrics Area */
-.lyrics-stage {
-  flex: 1;
-  min-height: 0;
-  height: 100%;
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
 }
 
 /* Multi-Provider Lyrics Selector Bar */
@@ -2226,7 +2031,7 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
   /* Tanpa scroll-behavior: smooth — animasi gulir dijalankan rAF di App.tsx */
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  padding: 140px 32px 180px 16px;
+  padding: 14px 28px 14px 12px;
   display: flex;
   flex-direction: column;
   gap: 22px;
@@ -2234,6 +2039,13 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 14%, black 86%, transparent 100%);
   scrollbar-width: none;
   -ms-overflow-style: none;
+}
+
+.lyrics-scroll-container::before,
+.lyrics-scroll-container::after {
+  content: "";
+  flex: 0 0 calc(50% - 34px);
+  min-height: 12px;
 }
 
 .lyrics-scroll-container::-webkit-scrollbar,
@@ -2252,7 +2064,7 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
   max-width: 96%;
   /* Tipografi SAMA untuk semua state: tidak ada reflow / lompatan saat baris jadi aktif.
      Penekanan baris aktif memakai transform + opacity + warna kata saja. */
-  font-size: 30px;
+  font-size: 24px;
   font-weight: 700;
   line-height: 1.5;
   letter-spacing: -0.015em;
@@ -2387,41 +2199,6 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
   line-height: 1.8;
   color: rgba(255, 255, 255, 0.75);
   padding: 40px 24px;
-}
-
-/* =========================================================
-   EXPANDED QUEUE VIEW
-   ========================================================= */
-.expanded-queue-layout {
-  position: relative;
-  z-index: 10;
-  flex: 1;
-  min-height: 0;
-  max-width: 850px;
-  width: 100%;
-  margin: 0 auto;
-  overflow-y: auto;
-  padding: 20px 24px calc(40px + var(--safe-bottom));
-}
-
-@media (max-width: 900px) {
-  .expanded-lyrics-layout {
-    flex-direction: column;
-    gap: 20px;
-    padding: 10px 20px 20px;
-  }
-  .lyrics-sidebar {
-    width: 100%;
-    flex-direction: row;
-    justify-content: center;
-  }
-  .lyrics-sidebar-art {
-    width: 80px;
-    height: 80px;
-  }
-  .lyric-line {
-    font-size: 21px;
-  }
 }
 
 /* =========================================================
@@ -3070,60 +2847,28 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
     gap: 5px;
   }
 
-  /* Segmented tabs (Pemutar / Lirik / Antrean) on their own full-width row */
-  .expanded-nav-pills {
-    order: 3;
-    flex-basis: 100%;
-    justify-content: center;
-    padding: 3px;
-    gap: 3px;
-  }
-
-  .expanded-nav-tab {
-    flex: 1;
-    justify-content: center;
-    min-width: 0;
-    padding: 7px 8px;
-    font-size: 12px;
-    gap: 5px;
-  }
-
-  .expanded-nav-tab svg {
-    flex-shrink: 0;
-  }
-
-  .expanded-nav-tab span {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  /* ---------- Expanded player: stage tab ---------- */
+  /* ---------- Expanded player: unified stage ---------- */
   .expanded-content {
     flex-direction: column;
     align-items: center;
     justify-content: flex-start;
-    gap: 14px;
-    padding: 10px calc(16px + var(--safe-right)) calc(16px + var(--safe-bottom)) calc(16px + var(--safe-left));
+    gap: 12px;
+    padding: 8px calc(16px + var(--safe-right)) calc(12px + var(--safe-bottom)) calc(16px + var(--safe-left));
     overflow-y: auto;
     overflow-x: hidden;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior: contain;
   }
 
-  /* auto margins center the stage when it fits and still allow scrolling when it does not */
-  .expanded-content > .expanded-art-container {
-    margin-top: auto;
+  .expanded-visual-stage {
+    flex: 1 1 auto;
+    min-height: min(72vw, 32vh, 320px);
     width: 100%;
   }
 
-  .expanded-content > .expanded-details-container {
-    margin-bottom: auto;
-  }
-
   .expanded-art-card {
-    width: min(68vw, 28vh, 300px);
-    height: min(68vw, 28vh, 300px);
+    width: min(72vw, 32vh, 320px);
+    height: min(72vw, 32vh, 320px);
     max-width: none;
     max-height: none;
     border-radius: 22px;
@@ -3145,7 +2890,7 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
     flex: 0 0 auto;
     width: 100%;
     max-width: none;
-    gap: 14px;
+    gap: 12px;
   }
 
   .expanded-track-info {
@@ -3212,45 +2957,21 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
     white-space: nowrap;
   }
 
-  /* ---------- Expanded player: lyrics tab ---------- */
-  .expanded-lyrics-layout {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 8px;
-    padding: 8px calc(12px + var(--safe-right)) calc(10px + var(--safe-bottom)) calc(12px + var(--safe-left));
-  }
-
-  /* Compact "now playing" header row: artwork + title + prev/play/next */
-  .lyrics-sidebar {
-    width: 100%;
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: flex-start;
-    gap: 4px 10px;
-  }
-
-  .lyrics-sidebar-art {
-    width: 48px;
-    height: 48px;
+  /* ---------- Expanded player: lyrics & queue panels ---------- */
+  .expanded-lyrics-panel,
+  .expanded-queue-panel {
     max-width: none;
-    max-height: none;
-    border-radius: 12px;
-    flex-shrink: 0;
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+    border-radius: 20px;
+    padding: 8px 8px 4px;
+    background: rgba(20, 17, 27, 0.72);
+    box-shadow: none;
   }
 
-  .lyrics-sidebar-art.playing {
-    animation: none;
-  }
-
-  /* Ringankan animasi blur/filter di HP (terutama iOS WKWebView) supaya pindah tab
-     Pemutar <-> Lirik <-> Antrean tidak membebani GPU dan membuat audio tersendat. */
-  .expanded-lyrics-layout.lyrics-activating,
-  .expanded-lyrics-layout.lyrics-activating .lyrics-sidebar,
-  .expanded-lyrics-layout.lyrics-activating .lyrics-stage,
-  .expanded-lyrics-layout.lyrics-activating .lyrics-provider-bar,
-  .expanded-lyrics-layout.lyrics-activating .lyrics-scroll-container .lyric-line.future {
+  /* Ringankan animasi blur/filter di HP (terutama iOS WKWebView) supaya
+     mengganti cover <-> lirik <-> antrean tidak membebani GPU dan membuat audio tersendat. */
+  .expanded-lyrics-panel.lyrics-activating,
+  .expanded-lyrics-panel.lyrics-activating .lyrics-provider-bar,
+  .expanded-lyrics-panel.lyrics-activating .lyrics-scroll-container .lyric-line.future {
     animation: none;
   }
 
@@ -3265,75 +2986,6 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
     will-change: auto;
     transition: transform 0.52s cubic-bezier(0.22, 1, 0.36, 1),
                 opacity 0.45s cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  .lyrics-sidebar-info {
-    flex: 1 1 0;
-    min-width: 0;
-    width: auto;
-    max-width: none;
-    text-align: left;
-  }
-
-  .lyrics-sidebar-title {
-    font-size: 14.5px;
-  }
-
-  .lyrics-sidebar-artist {
-    font-size: 12px;
-    margin-top: 1px;
-  }
-
-  .lyrics-sidebar-controls {
-    width: auto;
-    flex: 0 0 auto;
-    padding-top: 0;
-    gap: 4px;
-  }
-
-  /* Shuffle + repeat are hidden here on phones (still available in the Pemutar tab) */
-  .lyrics-sidebar-controls .lyrics-ctrl-btn:first-child,
-  .lyrics-sidebar-controls .lyrics-ctrl-btn:last-child {
-    display: none;
-  }
-
-  .lyrics-ctrl-btn {
-    width: 34px;
-    height: 34px;
-  }
-
-  .lyrics-ctrl-play {
-    width: 40px;
-    height: 40px;
-  }
-
-  .lyrics-sidebar-seek {
-    flex: 1 0 100%;
-    width: 100%;
-    max-width: none;
-    gap: 0;
-    margin-top: 2px;
-    padding: 0 2px;
-  }
-
-  .lyrics-sidebar-seek input[type="range"].expanded-seek-slider {
-    height: 26px;
-  }
-
-  .lyrics-sidebar-seek .expanded-time-row {
-    font-size: 11px;
-    font-weight: 500;
-    line-height: 1.2;
-    color: var(--text-muted);
-    padding: 0 1px;
-  }
-
-  .lyrics-sidebar-volume {
-    display: none;
-  }
-
-  .lyrics-stage {
-    width: 100%;
   }
 
   .lyrics-provider-bar {
@@ -3386,12 +3038,18 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
   }
 
   .lyrics-scroll-container {
-    padding: 90px 10px 130px 6px;
-    gap: 17px;
+    padding: 10px 6px 10px 4px;
+    gap: 14px;
+  }
+
+  .lyrics-scroll-container::before,
+  .lyrics-scroll-container::after {
+    flex-basis: calc(50% - 22px);
+    min-height: 12px;
   }
 
   .lyric-line {
-    font-size: 19.5px;
+    font-size: 19px;
     padding: 4px 6px;
     max-width: 100%;
   }
@@ -3422,9 +3080,36 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
     font-size: 13px;
   }
 
-  /* ---------- Expanded player: queue tab ---------- */
-  .expanded-queue-layout {
-    padding: 12px calc(12px + var(--safe-right)) calc(20px + var(--safe-bottom)) calc(12px + var(--safe-left));
+  /* ---------- Expanded player: queue panel ---------- */
+  .expanded-queue-panel {
+    padding: 6px 6px 4px;
+  }
+
+  .expanded-queue-header {
+    padding: 4px 6px 10px;
+    gap: 8px;
+  }
+
+  .expanded-queue-header h2 {
+    font-size: 14.5px;
+  }
+
+  .expanded-queue-panel .song-row {
+    gap: 10px;
+    padding: 8px 10px;
+  }
+
+  .expanded-queue-panel .row-thumb {
+    width: 42px;
+    height: 42px;
+  }
+
+  .expanded-queue-panel .row-title {
+    font-size: 14px;
+  }
+
+  .expanded-queue-panel .row-artist {
+    font-size: 12px;
   }
 }
 
@@ -3460,6 +3145,12 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
   background: rgba(28, 24, 38, 0.92);
 }
 
+.ios-device .expanded-lyrics-panel,
+.ios-device .expanded-queue-panel {
+  background: rgba(20, 17, 27, 0.92);
+  box-shadow: none;
+}
+
 .ios-device .expanded-backdrop {
   filter: none;
   opacity: 0.5;
@@ -3468,19 +3159,17 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
 
 .ios-device .expanded-player-overlay,
 .ios-device .expanded-content,
-.ios-device .lyrics-sidebar,
 .ios-device .lyrics-provider-bar,
-.ios-device .lyrics-sidebar-art.playing,
 .ios-device .expanded-backdrop-tint.lyrics-mode,
-.ios-device .expanded-lyrics-layout.lyrics-activating,
-.ios-device .expanded-lyrics-layout.lyrics-activating .lyrics-sidebar,
-.ios-device .expanded-lyrics-layout.lyrics-activating .lyrics-stage,
-.ios-device .expanded-lyrics-layout.lyrics-activating .lyrics-provider-bar,
-.ios-device .expanded-lyrics-layout.lyrics-activating .lyrics-scroll-container .lyric-line.future,
+.ios-device .expanded-lyrics-panel,
+.ios-device .expanded-queue-panel,
+.ios-device .expanded-lyrics-panel.lyrics-activating,
+.ios-device .expanded-lyrics-panel.lyrics-activating .lyrics-provider-bar,
+.ios-device .expanded-lyrics-panel.lyrics-activating .lyrics-scroll-container .lyric-line.future,
 .ios-device .lyrics-sync-pill,
 .ios-device .toast-banner,
 .ios-device .control-btn.active svg,
-.ios-device .expanded-nav-tab.active svg {
+.ios-device .expanded-control-btn.control-shortcut.active svg {
   animation: none !important;
 }
 
@@ -3499,9 +3188,7 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
 }
 
 .ios-device .expanded-art-card,
-.ios-device .expanded-art-card.playing,
-.ios-device .lyrics-sidebar-art,
-.ios-device .lyrics-ctrl-play {
+.ios-device .expanded-art-card.playing {
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
 }
 
@@ -3561,6 +3248,18 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
     color: var(--accent);
   }
 
+  .expanded-control-btn.control-shortcut:hover {
+    color: var(--text-muted);
+    background: rgba(255, 255, 255, 0.07);
+    border-color: rgba(255, 255, 255, 0.1);
+  }
+
+  .expanded-control-btn.control-shortcut.active:hover {
+    color: var(--accent);
+    background: rgba(255, 107, 74, 0.16);
+    border-color: rgba(255, 107, 74, 0.45);
+  }
+
   .expanded-play-btn:hover {
     transform: none;
   }
@@ -3570,16 +3269,6 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
     background: #fff;
     color: #000;
     box-shadow: 0 4px 14px rgba(255, 255, 255, 0.2);
-  }
-
-  .lyrics-ctrl-btn:hover {
-    transform: none;
-    background: rgba(255, 255, 255, 0.08);
-  }
-
-  .lyrics-ctrl-play:hover {
-    transform: none;
-    background: var(--accent);
   }
 
   .play-circle-btn:hover {
@@ -3649,16 +3338,6 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
     color: var(--text-muted);
   }
 
-  .expanded-nav-tab:hover {
-    color: var(--text-muted);
-    background: transparent;
-  }
-
-  .expanded-nav-tab.active:hover {
-    color: #fff;
-    background: rgba(255, 255, 255, 0.22);
-  }
-
   .provider-chip:hover {
     color: var(--text-muted);
     background: rgba(255, 255, 255, 0.05);
@@ -3688,14 +3367,12 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
   }
 
   .control-btn:active,
-  .expanded-control-btn:active,
-  .lyrics-ctrl-btn:active {
+  .expanded-control-btn:active {
     transform: scale(0.9);
   }
 
   .play-main-btn:active,
   .expanded-play-btn:active,
-  .lyrics-ctrl-play:active,
   .play-circle-btn:active {
     transform: scale(0.94);
   }
