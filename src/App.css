@@ -75,15 +75,20 @@
 }
 
 .brand-icon {
-  width: 36px;
-  height: 36px;
-  background: linear-gradient(135deg, var(--accent), #ff9854);
-  border-radius: 10px;
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #fff;
-  box-shadow: 0 6px 16px var(--accent-glow);
+  filter: drop-shadow(0 4px 10px rgba(56, 132, 255, 0.35));
+}
+
+.brand-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
 }
 
 .brand-name {
@@ -2569,7 +2574,9 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
 
   /* ---------- Header & search ---------- */
   .header {
-    padding: 10px calc(12px + var(--safe-right)) 10px calc(12px + var(--safe-left));
+    /* Search stays pinned below the status bar / Dynamic Island on iPhone:
+       top padding includes the notch safe-area inset instead of sliding under it. */
+    padding: calc(10px + var(--safe-top)) calc(12px + var(--safe-right)) 10px calc(12px + var(--safe-left));
     gap: 8px;
   }
 

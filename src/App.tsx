@@ -1290,7 +1290,7 @@ export default function App() {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: currentSong.title,
         artist: currentSong.artist,
-        album: "Auralys",
+        album: "Kuri Music",
         artwork: artwork ? [{ src: artwork, sizes: "544x544" }] : [],
       });
     } catch {
@@ -1320,7 +1320,7 @@ export default function App() {
       if (currentSong && bridge.setPlayback) {
         bridge.setPlayback(
           Boolean(isPlaying),
-          currentSong.title || "Auralys",
+          currentSong.title || "Kuri Music",
           currentSong.artist || ""
         );
       } else if (!currentSong && bridge.stopPlayback) {
@@ -2515,7 +2515,7 @@ export default function App() {
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-icon">
-            <Music2 size={20} />
+            <img src="/kuri-mark.png" alt="Kuri Music" draggable={false} />
           </div>
           <span className="brand-name">Kuri Music</span>
         </div>

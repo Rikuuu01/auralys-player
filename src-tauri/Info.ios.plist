@@ -4,7 +4,7 @@
 <dict>
   <!-- Home screen name (change to whatever you like) -->
   <key>CFBundleDisplayName</key>
-  <string>Auralys</string>
+  <string>Kuri Music</string>
 
   <!-- Keep playing when the screen is locked / app is in the background -->
   <key>UIBackgroundModes</key>

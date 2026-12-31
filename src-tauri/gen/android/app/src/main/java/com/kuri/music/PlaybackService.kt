@@ -118,7 +118,7 @@ class PlaybackService : Service() {
           "Pemutaran Musik",
           NotificationManager.IMPORTANCE_LOW
         ).apply {
-          description = "Kontrol pemutaran Auralys di latar belakang"
+          description = "Kontrol pemutaran Kuri Music di latar belakang"
           setShowBadge(false)
           enableLights(false)
           enableVibration(false)
@@ -139,7 +139,7 @@ class PlaybackService : Service() {
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
 
-    val title = currentTitle.ifBlank { "Auralys" }
+    val title = currentTitle.ifBlank { "Kuri Music" }
     val text = if (currentPlaying) {
       currentArtist.ifBlank { "Sedang memutar" }
     } else {
