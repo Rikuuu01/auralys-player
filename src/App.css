@@ -146,9 +146,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid var(--border-line);
-  background: rgba(15, 14, 19, 0.5);
-  backdrop-filter: blur(16px);
+  background: transparent;
   position: sticky;
   top: 0;
   z-index: 10;
@@ -2479,10 +2477,6 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
     background: #121018;
   }
 
-  .header {
-    background: rgba(15, 14, 19, 0.96);
-  }
-
   .expanded-topbar {
     background: rgba(13, 11, 18, 0.82);
   }
@@ -2612,6 +2606,11 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
     /* Bottom clearance so content scrolls clear of the floating player + dock */
     padding: 16px 14px calc(166px + var(--safe-bottom));
     gap: 16px;
+  }
+
+  /* Beranda tidak punya header pencarian, jadi kontennya sendiri yang menjaga jarak dari status bar */
+  .view-container.home-view {
+    padding-top: calc(16px + var(--safe-top));
   }
 
   .view-title {
@@ -3454,10 +3453,6 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
 
 .ios-device .player-bar {
   background: #121018;
-}
-
-.ios-device .header {
-  background: rgba(15, 14, 19, 0.96);
 }
 
 .ios-device .expanded-topbar {

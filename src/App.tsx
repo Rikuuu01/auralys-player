@@ -2549,6 +2549,7 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="main-content">
+        {activeTab !== "home" && (
         <header className="header">
           <form className="search-box" onSubmit={handleSearch}>
             <Search size={16} color="var(--text-muted)" />
@@ -2593,6 +2594,7 @@ export default function App() {
             <span>InnerTube Connected</span>
           </div>
         </header>
+        )}
 
         {/* Home View */}
         {activeTab === "home" && (
