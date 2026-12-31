@@ -284,6 +284,13 @@ const LyricLineRow = React.memo(function LyricLineRow({
 
 type TabType = "home" | "search" | "you";
 
+// iOS (iPhone/iPad) ignores HTMLMediaElement.volume (hardware buttons control it),
+// so the in-app volume slider is hidden there and mute uses the `muted` flag instead.
+const IS_IOS =
+  typeof navigator !== "undefined" &&
+  (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+
 export function getHdThumbnail(url?: string): string {
   if (!url) return "";
   // Fix any stale 1080p URLs from previous cache
@@ -291,24 +298,30 @@ export function getHdThumbnail(url?: string): string {
   if (cleanUrl.includes("=w1080") || cleanUrl.includes("=s1080")) {
     cleanUrl = cleanUrl.replace(/=w1080-h1080-l90-rj|=s1080/, "=w544-h544-l90-rj");
   }
-  // Upgrade Google User Content to high resolution 544x544 (pre-cached globally by Google, 100% reliable)
+  // Di iOS pakai thumbnail lebih kecil (320px) supaya memori gambar WebContent
+  // tetap ringan — decode bitmap 544px untuk puluhan kartu bisa memicu jetsam.
+  const googleSuffix = IS_IOS ? "=w320-h320-l90-rj" : "=w544-h544-l90-rj";
   if (cleanUrl.includes("googleusercontent.com")) {
     const idx = cleanUrl.indexOf("=");
-    return idx !== -1 ? `${cleanUrl.substring(0, idx)}=w544-h544-l90-rj` : `${cleanUrl}=w544-h544-l90-rj`;
+    return idx !== -1 ? `${cleanUrl.substring(0, idx)}${googleSuffix}` : `${cleanUrl}${googleSuffix}`;
   }
   // Upgrade YouTube thumbnail to hqdefault (guaranteed on 100% of videos, idempotent)
   if (cleanUrl.includes("i.ytimg.com")) {
-    return cleanUrl.replace(/\/(default|mqdefault|hqdefault|sddefault|maxresdefault)\.jpg.*/, "/hqdefault.jpg");
+    const file = IS_IOS ? "mqdefault.jpg" : "hqdefault.jpg";
+    return cleanUrl.replace(/\/(default|mqdefault|hqdefault|sddefault|maxresdefault)\.jpg.*/, `/${file}`);
   }
   return cleanUrl;
 }
 
-// iOS (iPhone/iPad) ignores HTMLMediaElement.volume (hardware buttons control it),
-// so the in-app volume slider is hidden there and mute uses the `muted` flag instead.
-const IS_IOS =
-  typeof navigator !== "undefined" &&
-  (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
-    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+// Background layar pemutar memakai thumbnail resolusi sangat kecil (320x180).
+// Saat di-stretch full-screen hasilnya sudah lembut tanpa perlu `filter: blur(80px)`
+// yang sangat mahal di GPU/memori dan bisa mematikan proses WebContent iOS.
+function getBackdropThumbnail(song: Song): string {
+  if (song.id && /^[A-Za-z0-9_-]{11}$/.test(song.id)) {
+    return `https://i.ytimg.com/vi/${song.id}/mqdefault.jpg`;
+  }
+  return getHdThumbnail(song.thumbnail);
+}
 
 // Android native bridge (injected by MainActivity through addJavascriptInterface).
 // Keeps a foreground service + media notification alive while music is loaded so
@@ -478,6 +491,57 @@ function loadPlayStats(): Record<string, PlayStat> {
     return {};
   }
 }
+
+// ===== Snapshot sesi pemutaran (pemulihan setelah proses WebView dimuat ulang) =====
+// Di iOS, proses WebContent WKWebView bisa dihentikan sistem saat memori/GPU
+// tinggi; Tauri lalu memuat ulang halaman sehingga state React kembali ke
+// beranda. Dengan snapshot ini lagu, antrean, dan posisi terakhir dipulihkan
+// (dalam keadaan dijeda — ketuk putar untuk melanjutkan dari posisi itu).
+const NOW_PLAYING_KEY = "auralys_now_playing_v1";
+
+interface SavedNowPlaying {
+  queue: Song[];
+  currentIndex: number;
+  currentTime: number;
+  duration: number;
+  savedAt: number;
+}
+
+function loadSavedNowPlaying(): SavedNowPlaying | null {
+  try {
+    const raw = localStorage.getItem(NOW_PLAYING_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.queue)) return null;
+    const queue: Song[] = parsed.queue
+      .filter(
+        (song: any) =>
+          song && typeof song.id === "string" && typeof song.title === "string"
+      )
+      .map((song: any) => ({
+        id: song.id,
+        title: song.title,
+        artist: typeof song.artist === "string" ? song.artist : "",
+        thumbnail: typeof song.thumbnail === "string" ? song.thumbnail : "",
+      }));
+    if (queue.length === 0) return null;
+    const rawIndex = typeof parsed.currentIndex === "number" ? Math.floor(parsed.currentIndex) : 0;
+    const currentIndex = Math.min(Math.max(0, rawIndex), queue.length - 1);
+    return {
+      queue,
+      currentIndex,
+      currentTime:
+        typeof parsed.currentTime === "number" && parsed.currentTime > 0 ? parsed.currentTime : 0,
+      duration:
+        typeof parsed.duration === "number" && parsed.duration > 0 ? parsed.duration : 0,
+      savedAt: typeof parsed.savedAt === "number" ? parsed.savedAt : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+const SAVED_NOW_PLAYING = loadSavedNowPlaying();
 
 // ===== Beranda ala YouTube Music: chart resmi + rak tematik + chip suasana =====
 interface HomeShelf {
@@ -651,8 +715,8 @@ export default function App() {
   const [activeHomeChip, setActiveHomeChip] = useState<string>("all");
   const [chipShelves, setChipShelves] = useState<Record<string, HomeShelf[]>>({});
   const [searchResults, setSearchResults] = useState<Song[]>([]);
-  const [queue, setQueue] = useState<Song[]>([]);
-  const [currentIndex, setCurrentIndex] = useState<number>(-1);
+  const [queue, setQueue] = useState<Song[]>(() => SAVED_NOW_PLAYING?.queue ?? []);
+  const [currentIndex, setCurrentIndex] = useState<number>(() => SAVED_NOW_PLAYING?.currentIndex ?? -1);
   const currentSong = currentIndex >= 0 && currentIndex < queue.length ? queue[currentIndex] : null;
   const [searchQuery, setSearchQuery] = useState("");
   const [lastSearchQuery, setLastSearchQuery] = useState("");
@@ -663,8 +727,8 @@ export default function App() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoadingStream, setIsLoadingStream] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(0);
+  const [currentTime, setCurrentTime] = useState(() => SAVED_NOW_PLAYING?.currentTime ?? 0);
+  const [duration, setDuration] = useState(() => SAVED_NOW_PLAYING?.duration ?? 0);
   const [volume, setVolume] = useState(0.8);
   const [isMuted, setIsMuted] = useState(false);
   const [isShuffle, setIsShuffle] = useState(false);
@@ -707,6 +771,21 @@ export default function App() {
   const currentSongRef = useRef<Song | null>(null);
   const activeSongRef = useRef<Song | null>(null);
   const queueRef = useRef<Song[]>([]);
+  const currentIndexRef = useRef<number>(-1);
+  const durationRef = useRef<number>(0);
+  const displayedTimeRef = useRef<number>(0);
+  // URL stream lagu asli yang sedang terpasang di <audio>. Dipisahkan dari
+  // audio.src karena di iOS src bisa berisi URL halaman / klip senyap sementara
+  // (unlockIosAudio) saat belum ada lagu yang benar-benar dimuat.
+  const audioStreamSrcRef = useRef<string | null>(null);
+  const pendingResumeRef = useRef<{ songId: string; time: number } | null>(
+    SAVED_NOW_PLAYING && SAVED_NOW_PLAYING.currentTime > 0.5
+      ? {
+          songId: SAVED_NOW_PLAYING.queue[SAVED_NOW_PLAYING.currentIndex].id,
+          time: SAVED_NOW_PLAYING.currentTime,
+        }
+      : null
+  );
   const playerModeRef = useRef<"song" | "video">("song");
   const recoveringRef = useRef(false);
   const consecutiveFailuresRef = useRef(0);
@@ -728,6 +807,9 @@ export default function App() {
 
   currentSongRef.current = currentSong;
   queueRef.current = queue;
+  currentIndexRef.current = currentIndex;
+  durationRef.current = duration;
+  displayedTimeRef.current = currentTime;
   playerModeRef.current = playerMode;
 
   const topPlayed = useMemo<PlayStat[]>(
@@ -1058,7 +1140,7 @@ export default function App() {
       if (!IS_IOS || iosUnlocked) return;
       const a = audioRef.current;
       if (!a) return;
-      if (a.src && a.src !== unlockSrcRef.current) {
+      if (audioStreamSrcRef.current) {
         // Real track already loaded → playback was already allowed.
         iosUnlocked = true;
         return;
@@ -1085,6 +1167,9 @@ export default function App() {
           finishUnlock(a);
         }
       } catch {
+        if (unlockSrcRef.current && a.src === unlockSrcRef.current) {
+          a.removeAttribute("src");
+        }
         unlockSrcRef.current = null;
         unlockingAudioRef.current = false;
         iosUnlocked = false;
@@ -1143,8 +1228,55 @@ export default function App() {
       audio.pause();
       audio.removeAttribute("src");
       audio.load();
+      audioStreamSrcRef.current = null;
     };
   }, []);
+
+  // Simpan snapshot lagu/antrean/posisi secara berkala supaya kalau WKWebView
+  // iOS memuat ulang halaman (WebContent dihentikan sistem), sesi tidak hilang.
+  useEffect(() => {
+    const saveSnapshot = () => {
+      const q = queueRef.current;
+      const idx = currentIndexRef.current;
+      if (!q || q.length === 0 || idx < 0 || idx >= q.length) return;
+      const a = audioRef.current;
+      const nativeTime =
+        a && audioStreamSrcRef.current && Number.isFinite(a.currentTime) ? a.currentTime : 0;
+      const t =
+        nativeTime > 0
+          ? nativeTime
+          : displayedTimeRef.current > 0
+          ? displayedTimeRef.current
+          : 0;
+      try {
+        localStorage.setItem(
+          NOW_PLAYING_KEY,
+          JSON.stringify({
+            queue: q.slice(0, 200),
+            currentIndex: idx,
+            currentTime: t > 0 ? t : 0,
+            duration: durationRef.current,
+            savedAt: Date.now(),
+          })
+        );
+      } catch {
+        // Abaikan quota localStorage
+      }
+    };
+    saveSnapshot();
+    const timer = window.setInterval(saveSnapshot, 1000);
+    const onHide = () => {
+      if (document.visibilityState === "hidden") saveSnapshot();
+    };
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", saveSnapshot);
+    return () => {
+      saveSnapshot();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", saveSnapshot);
+    };
+  }, [queue, currentIndex]);
 
   // Publish current track metadata to the OS media controls (lock screen / notification shade)
   useEffect(() => {
@@ -1767,6 +1899,7 @@ export default function App() {
     if (!audio) return "failed";
     const reqId = ++playReqIdRef.current;
     activeSongRef.current = song;
+    audioStreamSrcRef.current = null;
     loadingStreamRef.current = true;
     setIsLoadingStream(true);
     if (!opts?.silent) setErrorMessage(null);
@@ -1797,6 +1930,16 @@ export default function App() {
         return "failed";
       }
 
+      // Posisi lanjutan: dari pemanggil, atau dari snapshot sesi (pulih setelah reload).
+      const pendingResume = pendingResumeRef.current;
+      const resumeAt =
+        opts?.resumeAt !== undefined
+          ? opts.resumeAt
+          : pendingResume && pendingResume.songId === song.id
+          ? pendingResume.time
+          : null;
+      pendingResumeRef.current = null;
+
       setCurrentStream(stream);
       unlockSrcRef.current = null;
       unlockingAudioRef.current = false;
@@ -1808,8 +1951,8 @@ export default function App() {
       trackEndHandledRef.current = false;
       if (realDuration > 0) setDuration(realDuration);
       audio.src = stream.audio_url;
+      audioStreamSrcRef.current = stream.audio_url;
 
-      const resumeAt = opts?.resumeAt;
       if (resumeAt && resumeAt > 0.5) {
         const seekOnce = () => {
           try {
@@ -2005,31 +2148,36 @@ export default function App() {
   };
 
   const togglePlay = () => {
-    if (!audioRef.current) return;
+    const audio = audioRef.current;
+    if (!audio) return;
+    // Cek lewat ref stream asli, bukan audio.src/atributnya: di iOS handler
+    // unlockIosAudio (capture, berjalan sebelum onClick) bisa sesaat memasang
+    // klip senyap, dan tanpa src properti audio.src bisa berisi URL halaman.
+    const hasLoadedSrc = Boolean(audioStreamSrcRef.current);
     if (isPlaying) {
       wantPlayingRef.current = false;
-      audioRef.current.pause();
+      audio.pause();
       videoRef.current?.pause();
       miniVideoRef.current?.pause();
       setIsPlaying(false);
     } else {
-      if (audioRef.current.src) {
+      if (hasLoadedSrc) {
         // Kalau lagu sebelumnya berhenti di akhir antrean (repeat off) pada kasus
         // durasi tergandakan, tombol putar memulai ulang lagu itu dari awal.
         if (trackEndHandledRef.current && !loadingStreamRef.current) {
           const eff = computeEffectiveDuration(
-            audioRef.current.duration,
+            audio.duration,
             expectedDurationRef.current
           );
-          if (eff > 0 && audioRef.current.currentTime >= eff - 1.5) {
-            audioRef.current.currentTime = 0;
+          if (eff > 0 && audio.currentTime >= eff - 1.5) {
+            audio.currentTime = 0;
             setCurrentTime(0);
           }
           trackEndHandledRef.current = false;
         }
         wantPlayingRef.current = true;
         lastProgressAtRef.current = performance.now();
-        const p = audioRef.current.play();
+        const p = audio.play();
         if (p && typeof p.then === "function") {
           p.catch((err: any) => {
             if (err?.name === "NotAllowedError") {
@@ -2348,7 +2496,7 @@ export default function App() {
   );
 
   return (
-    <div className="app-container">
+    <div className={`app-container${IS_IOS ? " ios-device" : ""}`}>
       {/* Persistent audio element: stays attached to the DOM for the app's lifetime */}
       <audio ref={audioRef} preload="auto" />
 
@@ -3091,7 +3239,7 @@ export default function App() {
           {/* Ambient blurred backdrop using current album art */}
           <div
             className="expanded-backdrop"
-            style={{ backgroundImage: `url(${getHdThumbnail(currentSong.thumbnail)})` }}
+            style={{ backgroundImage: `url(${getBackdropThumbnail(currentSong)})` }}
           />
           <div className={`expanded-backdrop-tint ${expandedTab === "lyrics" ? "lyrics-mode" : ""}`} />
 
@@ -3382,7 +3530,6 @@ export default function App() {
           {/* TAB 2: Synced Realtime Lyrics View */}
           {expandedTab === "lyrics" && (
             <div
-              key={`lyrics-view-${lyricsActivationKey}`}
               className={`expanded-lyrics-layout ${isLyricsActivating ? "lyrics-activating" : ""}`}
             >
               {/* Left Column: Hero Cover Art, Title, Artist, and Full Music Controls */}

@@ -1129,15 +1129,16 @@
 
 .expanded-backdrop {
   position: absolute;
-  inset: -50px;
+  inset: 0;
   background-size: cover;
   background-position: center;
-  filter: blur(80px) brightness(0.35) saturate(1.8);
-  opacity: 0.65;
-  transform: scale(1.15);
+  /* Sumber gambar thumbnail kecil (lihat getBackdropThumbnail) sehingga tidak
+     perlu Gaussian blur full-screen yang berat di GPU/memori WebView. */
+  filter: brightness(0.45) saturate(1.6);
+  opacity: 0.6;
+  transform: scale(1.06);
   pointer-events: none;
   z-index: 1;
-  transition: background-image 0.6s ease;
 }
 
 .expanded-backdrop-tint {
@@ -2445,10 +2446,44 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
    - Player bar becomes a one-row mini player with progress line
    - Expanded player, lyrics and queue fit a phone screen
    ========================================================= */
-@media (max-width: 820px) {
+@media (max-width: 820px), (max-height: 500px) {
   :root {
     --player-bar-h: 64px;
     --dock-h: 68px;
+  }
+
+  /* backdrop-filter pada elemen fixed di atas konten yang bergulir sangat mahal
+     di WebView mobile (terutama iOS WKWebView); ganti dengan latar solid. */
+  .sidebar,
+  .player-bar,
+  .expanded-topbar,
+  .lyrics-provider-bar,
+  .header,
+  .toast-banner,
+  .player-mode-switcher,
+  .video-hd-pill {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  .sidebar {
+    background: rgba(20, 19, 25, 0.98);
+  }
+
+  .player-bar {
+    background: #121018;
+  }
+
+  .header {
+    background: rgba(15, 14, 19, 0.96);
+  }
+
+  .expanded-topbar {
+    background: rgba(13, 11, 18, 0.82);
+  }
+
+  .lyrics-provider-bar {
+    background: rgba(28, 24, 38, 0.9);
   }
 
   /* ---------- App shell ---------- */
@@ -2472,9 +2507,9 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
     padding: 6px;
     border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 24px;
-    background: rgba(20, 19, 25, 0.86);
-    backdrop-filter: blur(24px) saturate(140%);
-    -webkit-backdrop-filter: blur(24px) saturate(140%);
+    background: rgba(20, 19, 25, 0.98);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
     box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
     z-index: 90;
   }
@@ -3388,6 +3423,91 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
   .expanded-queue-layout {
     padding: 12px calc(12px + var(--safe-right)) calc(20px + var(--safe-bottom)) calc(12px + var(--safe-left));
   }
+}
+
+/* =========================================================
+   iOS / iPadOS WKWebView STABILITY
+   iOS memberi batas memori ketat untuk proses WebContent. Efek berat seperti
+   backdrop-filter pada elemen fixed di atas konten bergulir, blur full-screen,
+   animasi filter per-baris lirik, dan mask pada area scroll bisa membuat proses
+   WebContent dihentikan sistem: layar pemutar mendadak hilang, audio berhenti,
+   lalu halaman dimuat ulang dan kembali ke Beranda. Semua efek itu dimatikan
+   di sini; tampilan diganti latar solid/gradien yang setara.
+   ========================================================= */
+.ios-device *,
+.ios-device *::before,
+.ios-device *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+.ios-device .sidebar {
+  background: rgba(20, 19, 25, 0.98);
+}
+
+.ios-device .player-bar {
+  background: #121018;
+}
+
+.ios-device .header {
+  background: rgba(15, 14, 19, 0.96);
+}
+
+.ios-device .expanded-topbar {
+  background: rgba(13, 11, 18, 0.85);
+}
+
+.ios-device .lyrics-provider-bar {
+  background: rgba(28, 24, 38, 0.92);
+}
+
+.ios-device .expanded-backdrop {
+  filter: none;
+  opacity: 0.5;
+  transform: none;
+}
+
+.ios-device .expanded-player-overlay,
+.ios-device .expanded-content,
+.ios-device .lyrics-sidebar,
+.ios-device .lyrics-provider-bar,
+.ios-device .lyrics-sidebar-art.playing,
+.ios-device .expanded-backdrop-tint.lyrics-mode,
+.ios-device .expanded-lyrics-layout.lyrics-activating,
+.ios-device .expanded-lyrics-layout.lyrics-activating .lyrics-sidebar,
+.ios-device .expanded-lyrics-layout.lyrics-activating .lyrics-stage,
+.ios-device .expanded-lyrics-layout.lyrics-activating .lyrics-provider-bar,
+.ios-device .expanded-lyrics-layout.lyrics-activating .lyrics-scroll-container .lyric-line.future,
+.ios-device .lyrics-sync-pill,
+.ios-device .toast-banner,
+.ios-device .control-btn.active svg,
+.ios-device .expanded-nav-tab.active svg {
+  animation: none !important;
+}
+
+.ios-device .lyric-line,
+.ios-device .lyric-line.past,
+.ios-device .lyric-line.active,
+.ios-device .lyric-line:hover:not(.active) {
+  filter: none !important;
+  will-change: auto !important;
+  transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease !important;
+}
+
+.ios-device .lyrics-scroll-container {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+.ios-device .expanded-art-card,
+.ios-device .expanded-art-card.playing,
+.ios-device .lyrics-sidebar-art,
+.ios-device .lyrics-ctrl-play {
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
+}
+
+.ios-device .expanded-art-card.playing {
+  transform: none;
 }
 
 /* =========================================================
