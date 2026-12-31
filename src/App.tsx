@@ -1,6 +1,17 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  configureTabBar,
+  getTabBarInsets,
+  hideTabBar,
+  onTabSelected,
+  removeTabBar,
+  selectTab,
+  setAppearance,
+  showTabBar,
+  type TabItem,
+} from "@sosweetham/tauri-plugin-system-components-api";
+import {
   Play,
   Pause,
   SkipBack,
@@ -288,6 +299,20 @@ const IS_IOS =
   typeof navigator !== "undefined" &&
   (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
     (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+
+// Native Liquid Glass tab bar only exists inside the Tauri iOS shell (a real
+// UIKit UITabBar hosted over the WKWebView by tauri-plugin-system-components).
+// Plain web preview, Android and desktop keep the HTML sidebar/dock instead.
+const HAS_TAURI_IOS = () =>
+  IS_IOS && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+// Tabs shown by the native iOS tab bar (SF Symbols). Same ids as TabType so
+// taps can drive setActiveTab directly.
+const NATIVE_TAB_ITEMS: TabItem[] = [
+  { id: "home", title: "Beranda", sfSymbol: "house.fill" },
+  { id: "search", title: "Pencarian", sfSymbol: "magnifyingglass" },
+  { id: "you", title: "Kamu", sfSymbol: "person.crop.circle.fill" },
+];
 
 export function getHdThumbnail(url?: string): string {
   if (!url) return "";
@@ -708,6 +733,10 @@ const EMPTY_HOME_FEED: HomeFeed = {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabType>("home");
+  // iOS native Liquid Glass tab bar: "on" replaces the HTML dock with a real
+  // UITabBar; inset is how much vertical space that bar occupies at the bottom.
+  const [nativeTabBar, setNativeTabBar] = useState(false);
+  const [nativeTabInset, setNativeTabInset] = useState(0);
   const [homeFeed, setHomeFeed] = useState<HomeFeed>(() => loadCachedHomeFeed() ?? EMPTY_HOME_FEED);
   const [isLoadingHome, setIsLoadingHome] = useState<boolean>(() => loadCachedHomeFeed() === null);
   const [activeHomeChip, setActiveHomeChip] = useState<string>("all");
@@ -809,6 +838,113 @@ export default function App() {
   durationRef.current = duration;
   displayedTimeRef.current = currentTime;
   playerModeRef.current = playerMode;
+
+  // ===== Native iOS Liquid Glass tab bar (iOS 26+/27, Tauri iOS shell) =====
+  // Replaces the HTML glass dock with a real UIKit UITabBar mounted over the
+  // WKWebView. If the plugin is unavailable or rejects, the HTML dock stays.
+  const refreshNativeTabInset = useCallback(async () => {
+    try {
+      const insets = await getTabBarInsets();
+      // While hidden (expanded player open) the plugin reports 0; keep the
+      // last visible measurement so the layout doesn't jump underneath.
+      if (insets && Number.isFinite(insets.bottom) && insets.bottom > 0) {
+        setNativeTabInset(Math.max(0, insets.bottom));
+      }
+    } catch {
+      // Keep the previous inset; layout stays usable even if measuring fails.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!HAS_TAURI_IOS()) return;
+    let disposed = false;
+    let listener: { unregister: () => Promise<void> } | null = null;
+    let remeasureTimer: number | null = null;
+
+    (async () => {
+      try {
+        listener = await onTabSelected(({ id }) => {
+          if (disposed) return;
+          if (id === "home" || id === "search" || id === "you") {
+            setActiveTab(id);
+          }
+        });
+        // App is dark-only: keep the native glass bar/status bar in dark mode.
+        await setAppearance("dark").catch(() => {});
+        await configureTabBar({
+          items: NATIVE_TAB_ITEMS,
+          selectedId: "home",
+          tint: "#ff6b4a",
+        });
+        const insets = await getTabBarInsets();
+        if (!insets || !Number.isFinite(insets.bottom)) {
+          throw new Error("native tab bar insets unavailable");
+        }
+        if (disposed) return;
+        setNativeTabInset(Math.max(0, insets.bottom));
+        setNativeTabBar(true);
+        // Re-measure once the overlay has finished its first layout pass.
+        remeasureTimer = window.setTimeout(() => {
+          void refreshNativeTabInset();
+        }, 300);
+      } catch (err) {
+        void listener?.unregister().catch(() => {});
+        listener = null;
+        if (disposed) return;
+        // Make sure nothing half-configured stays on top before showing the HTML dock.
+        void removeTabBar().catch(() => {});
+        setNativeTabBar(false);
+        console.warn("Native iOS tab bar unavailable, using HTML dock:", err);
+      }
+    })();
+
+    const onViewportChange = () => {
+      if (remeasureTimer !== null) window.clearTimeout(remeasureTimer);
+      remeasureTimer = window.setTimeout(() => {
+        void refreshNativeTabInset();
+      }, 150);
+    };
+    window.addEventListener("resize", onViewportChange);
+    window.addEventListener("orientationchange", onViewportChange);
+
+    return () => {
+      disposed = true;
+      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("orientationchange", onViewportChange);
+      if (remeasureTimer !== null) window.clearTimeout(remeasureTimer);
+      void listener?.unregister().catch(() => {});
+      void removeTabBar().catch(() => {});
+    };
+  }, [refreshNativeTabInset]);
+
+  // Keep the native selection in sync with JS-driven tab changes (e.g. the
+  // search input focusing switches to "search").
+  useEffect(() => {
+    if (!nativeTabBar) return;
+    void selectTab(activeTab).catch(() => {});
+  }, [nativeTabBar, activeTab]);
+
+  // The native bar is a real view above the WKWebView, so it would float over
+  // the full-screen expanded player. Hide it there and bring it back on close.
+  useEffect(() => {
+    if (!nativeTabBar) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        if (isExpandedPlayerOpen) {
+          await hideTabBar();
+        } else {
+          await showTabBar();
+          if (!cancelled) await refreshNativeTabInset();
+        }
+      } catch {
+        // Non-fatal: bar simply stays in its previous visibility.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [nativeTabBar, isExpandedPlayerOpen, refreshNativeTabInset]);
 
   const topPlayed = useMemo<PlayStat[]>(
     () =>
@@ -2495,7 +2631,14 @@ export default function App() {
   );
 
   return (
-    <div className={`app-container${IS_IOS ? " ios-device" : ""}`}>
+    <div
+      className={`app-container${IS_IOS ? " ios-device" : ""}${nativeTabBar ? " native-tabbar" : ""}`}
+      style={
+        nativeTabBar
+          ? ({ "--native-bar-inset": `${nativeTabInset}px` } as React.CSSProperties)
+          : undefined
+      }
+    >
       {/* Persistent audio element: stays attached to the DOM for the app's lifetime */}
       <audio ref={audioRef} preload="auto" />
 

@@ -66,7 +66,14 @@ async fn get_lyrics(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+
+    // iOS only: native Liquid Glass tab bar over the WKWebView (iOS 26+).
+    // Android/desktop keep the HTML sidebar/dock from the web frontend.
+    #[cfg(target_os = "ios")]
+    let builder = builder.plugin(tauri_plugin_system_components::init());
+
+    builder
         .setup(|app| {
             if cfg!(debug_assertions) {
                 app.handle().plugin(

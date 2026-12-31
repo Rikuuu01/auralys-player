@@ -3474,3 +3474,50 @@ input[type="range"].expanded-seek-slider::-moz-range-thumb {
     transform: scale(0.94);
   }
 }
+
+/* =========================================================
+   iOS NATIVE LIQUID GLASS TAB BAR (iOS 26+/27)
+   A real UIKit UITabBar from tauri-plugin-system-components floats above the
+   WKWebView when the iOS shell reports success (.native-tabbar). The HTML
+   dock/sidebar is hidden and the mini player, PIP video and content are
+   lifted above the native bar using --native-bar-inset (set inline from
+   getTabBarInsets()). If the plugin is unavailable, .native-tabbar is never
+   added and the HTML glass dock above remains the fallback.
+   ========================================================= */
+.ios-device.native-tabbar .sidebar {
+  display: none;
+}
+
+/* Selector targets the shell itself (it carries all three classes). */
+.app-container.ios-device.native-tabbar {
+  height: 100vh;
+  height: 100dvh;
+}
+
+.ios-device.native-tabbar .player-bar {
+  bottom: calc(var(--native-bar-inset, 0px) + 8px);
+  height: var(--player-bar-h);
+  padding-bottom: 0;
+}
+
+.ios-device.native-tabbar .mini-pip-video-container {
+  bottom: calc(var(--native-bar-inset, 0px) + var(--player-bar-h) + 18px);
+}
+
+.ios-device.native-tabbar .view-container {
+  padding-bottom: calc(var(--native-bar-inset, 0px) + var(--player-bar-h) + 36px);
+}
+
+/* Wide iPads use the desktop player layout; float it as a card above the bar. */
+@media (min-width: 821px) and (min-height: 501px) {
+  .ios-device.native-tabbar .player-bar {
+    left: calc(12px + var(--safe-left));
+    right: calc(12px + var(--safe-right));
+    padding-left: 20px;
+    padding-right: 20px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 22px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    overflow: hidden;
+  }
+}

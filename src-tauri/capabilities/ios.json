@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "ios-native-tabbar",
+  "description": "Lets the iOS shell host the native Liquid Glass tab bar over the WKWebView",
+  "platforms": ["iOS"],
+  "windows": ["main"],
+  "permissions": ["system-components:default"]
+}
