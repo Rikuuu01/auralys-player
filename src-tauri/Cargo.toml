@@ -27,6 +27,7 @@ tauri-plugin-log = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 tokio = { version = "1", features = ["full"] }
 regex = "1.10"
+base64 = "0.22"
 
 # Native Liquid Glass bottom tab bar (UIKit UITabBar) on iOS 26/27 only.
 # Scoped to iOS so Android/desktop keep the existing HTML dock and builds.

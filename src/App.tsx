@@ -42,6 +42,8 @@ import {
   Clock,
   Trash2,
   UserRound,
+  Settings,
+  Check,
   Infinity as InfinityIcon,
 } from "lucide-react";
 import "./App.css";
@@ -459,6 +461,77 @@ const MAX_SEARCH_HISTORY = 12;
 const MAX_PLAY_STATS = 200;
 const SHELF_LIMIT = 12;
 
+// ===== Sumber lirik (diatur dari Pengaturan) =====
+export type LyricsProviderId = "auto" | "lrclib" | "netease" | "qq" | "kugou" | "lyricsovh";
+
+interface LyricsProviderOption {
+  id: LyricsProviderId;
+  label: string;
+  shortLabel: string;
+  description: string;
+  tag: string;
+}
+
+const LYRICS_PROVIDER_KEY = "auralys_lyrics_provider_v1";
+
+const LYRICS_PROVIDERS: LyricsProviderOption[] = [
+  {
+    id: "auto",
+    label: "Otomatis (Multi-Sumber)",
+    shortLabel: "Otomatis",
+    description:
+      "Mencari dari semua sumber sekaligus, lalu memilih lirik tersinkron terbaik yang tersedia.",
+    tag: "Disarankan",
+  },
+  {
+    id: "lrclib",
+    label: "LRCLIB",
+    shortLabel: "LRCLIB",
+    description: "Database lirik komunitas global dengan lirik tersinkron dan teks biasa.",
+    tag: "Global",
+  },
+  {
+    id: "netease",
+    label: "NetEase Cloud Music",
+    shortLabel: "NetEase",
+    description: "Katalog luas lagu Asia dan Indonesia, umumnya dengan lirik tersinkron.",
+    tag: "Asia",
+  },
+  {
+    id: "qq",
+    label: "QQ Music",
+    shortLabel: "QQ Music",
+    description: "Lirik tersinkron dari QQ Music, kuat untuk lagu Indonesia dan Mandarin.",
+    tag: "Asia",
+  },
+  {
+    id: "kugou",
+    label: "Kugou Music",
+    shortLabel: "Kugou",
+    description: "Lirik tersinkron dari katalog Kugou Music.",
+    tag: "Asia",
+  },
+  {
+    id: "lyricsovh",
+    label: "Lyrics.ovh",
+    shortLabel: "Lyrics.ovh",
+    description: "Cadangan lirik teks biasa (tidak tersinkron) untuk lagu internasional.",
+    tag: "Cadangan",
+  },
+];
+
+function loadLyricsProvider(): LyricsProviderId {
+  try {
+    const raw = localStorage.getItem(LYRICS_PROVIDER_KEY);
+    if (raw && LYRICS_PROVIDERS.some((p) => p.id === raw)) {
+      return raw as LyricsProviderId;
+    }
+  } catch {
+    // ignore localStorage errors
+  }
+  return "auto";
+}
+
 function loadSearchHistory(): SearchHistoryItem[] {
   try {
     const raw = localStorage.getItem(SEARCH_HISTORY_KEY);
@@ -776,7 +849,8 @@ export default function App() {
   const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
   const [activeLyricIndex, setActiveLyricIndex] = useState<number>(-1);
   const [isUserScrollingLyrics, setIsUserScrollingLyrics] = useState(false);
-  const [lyricsProvider, setLyricsProvider] = useState<"auto" | "lrclib" | "betterlyrics" | "lrc.red">("auto");
+  const [lyricsProvider, setLyricsProvider] = useState<LyricsProviderId>(() => loadLyricsProvider());
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -1012,16 +1086,30 @@ export default function App() {
     }
   }, [parsedLyrics]);
 
-  // Close expanded player with Escape key
+  // Persist pilihan sumber lirik dari Pengaturan
+  useEffect(() => {
+    try {
+      localStorage.setItem(LYRICS_PROVIDER_KEY, lyricsProvider);
+    } catch {
+      // ignore localStorage errors
+    }
+  }, [lyricsProvider]);
+
+  // Close expanded player / settings with Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && isExpandedPlayerOpen) {
+      if (e.key !== "Escape") return;
+      if (isSettingsOpen) {
+        setIsSettingsOpen(false);
+        return;
+      }
+      if (isExpandedPlayerOpen) {
         setIsExpandedPlayerOpen(false);
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isExpandedPlayerOpen]);
+  }, [isExpandedPlayerOpen, isSettingsOpen]);
 
   // Sync video playback when switching modes, song changes, or overlay toggles
   useEffect(() => {
@@ -2691,7 +2779,7 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="main-content">
-        {activeTab !== "home" && (
+        {activeTab === "search" && (
         <header className="header">
           <form className="search-box" onSubmit={handleSearch}>
             <Search size={16} color="var(--text-muted)" />
@@ -3021,6 +3109,23 @@ export default function App() {
         {/* You / Profile View */}
         {activeTab === "you" && (
           <div className="view-container you-view">
+            <div className="you-topbar">
+              <div className="you-topbar-label">
+                <span className="status-dot"></span>
+                <span>Profil Lokal</span>
+              </div>
+              <button
+                type="button"
+                className="settings-trigger-btn"
+                onClick={() => setIsSettingsOpen(true)}
+                aria-label="Buka Pengaturan"
+                title="Pengaturan"
+              >
+                <Settings size={18} />
+                <span>Pengaturan</span>
+              </button>
+            </div>
+
             <section className="you-hero">
               <div className="you-avatar">
                 <UserRound size={34} />
@@ -3439,7 +3544,7 @@ export default function App() {
                 <div
                   className={`expanded-lyrics-panel ${isLyricsActivating ? "lyrics-activating" : ""}`}
                 >
-                  {/* Multi-Provider Lyrics Selector Header */}
+                  {/* Sumber lirik aktif (pemilihan sumber ada di Pengaturan) */}
                   <div className="lyrics-provider-bar">
                     <div className="lyrics-provider-badge">
                       <Sparkles size={13} color="var(--accent)" />
@@ -3448,27 +3553,12 @@ export default function App() {
                         <strong>
                           {lyricsData?.provider && lyricsData.provider !== "None"
                             ? lyricsData.provider
-                            : "Auto (Multi-Provider)"}
+                            : lyricsProvider === "auto"
+                            ? "Otomatis (Multi-Sumber)"
+                            : LYRICS_PROVIDERS.find((p) => p.id === lyricsProvider)?.label ??
+                              "Otomatis"}
                         </strong>
                       </span>
-                    </div>
-                    <div className="lyrics-provider-tabs">
-                      {(["auto", "lrclib", "betterlyrics", "lrc.red"] as const).map((prov) => (
-                        <button
-                          key={prov}
-                          className={`provider-chip ${lyricsProvider === prov ? "active" : ""}`}
-                          onClick={() => setLyricsProvider(prov)}
-                          title={`Gunakan provider ${prov.toUpperCase()}`}
-                        >
-                          {prov === "auto"
-                            ? "Otomatis"
-                            : prov === "lrclib"
-                            ? "LRCLIB"
-                            : prov === "betterlyrics"
-                            ? "BetterLyrics"
-                            : "lrc.red"}
-                        </button>
-                      ))}
                     </div>
                   </div>
 
@@ -3536,7 +3626,10 @@ export default function App() {
                     <div className="lyrics-empty-state">
                       <AlignLeft size={44} color="var(--text-faint)" />
                       <h3>Lirik Belum Tersedia</h3>
-                      <p>Lirik belum terdaftar di database untuk lagu ini.</p>
+                      <p>
+                        Lirik belum ditemukan di sumber yang aktif. Coba ganti sumber lirik di
+                        Pengaturan (tab Kamu).
+                      </p>
                     </div>
                   )}
                 </div>
@@ -3774,6 +3867,99 @@ export default function App() {
         </div>
       )}
 
+      {/* Settings Modal (dibuka dari tombol Pengaturan di tab Kamu) */}
+      {isSettingsOpen && (
+        <div
+          className="settings-overlay"
+          role="presentation"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsSettingsOpen(false);
+          }}
+        >
+          <div
+            className="settings-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="settings-title"
+          >
+            <div className="settings-header">
+              <div className="settings-title-wrap">
+                <div className="settings-title-icon">
+                  <Settings size={20} color="#fff" />
+                </div>
+                <div>
+                  <h2 id="settings-title" className="settings-title">
+                    Pengaturan
+                  </h2>
+                  <p className="settings-subtitle">Sesuaikan pengalaman mendengarkanmu</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="settings-close-btn"
+                onClick={() => setIsSettingsOpen(false)}
+                aria-label="Tutup Pengaturan"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <section className="settings-section" aria-labelledby="settings-lyrics-title">
+              <div className="settings-section-head">
+                <h3 id="settings-lyrics-title" className="settings-section-title">
+                  <Mic2 size={16} color="var(--accent)" />
+                  Sumber Lirik
+                </h3>
+                <p className="settings-section-desc">
+                  Pilih sumber yang dipakai untuk mencari lirik lagu yang sedang diputar. Jika
+                  sumber pilihan tidak menemukan hasil, Kuri Music otomatis mencoba sumber lain.
+                </p>
+              </div>
+
+              <div className="settings-provider-list" role="radiogroup" aria-label="Sumber lirik">
+                {LYRICS_PROVIDERS.map((provider) => {
+                  const active = lyricsProvider === provider.id;
+                  return (
+                    <button
+                      key={provider.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      data-provider={provider.id}
+                      className={`settings-provider-option ${active ? "active" : ""}`}
+                      onClick={() => setLyricsProvider(provider.id)}
+                    >
+                      <span className="settings-provider-radio" aria-hidden="true">
+                        {active && <Check size={13} strokeWidth={3} />}
+                      </span>
+                      <span className="settings-provider-info">
+                        <span className="settings-provider-name">
+                          {provider.label}
+                          <span className="settings-provider-tag">{provider.tag}</span>
+                        </span>
+                        <span className="settings-provider-desc">{provider.description}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            <div className="settings-footer">
+              <span className="settings-footer-note">
+                Pilihan tersimpan otomatis di perangkat ini.
+              </span>
+              <button
+                type="button"
+                className="settings-done-btn"
+                onClick={() => setIsSettingsOpen(false)}
+              >
+                Selesai
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
